@@ -24,7 +24,11 @@ struct NodesTabView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .aetherGlassControl(in: Capsule(), interactive: false)
+                    .background(
+                        Capsule()
+                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+                            .overlay(Capsule().strokeBorder(AetherTheme.specularRim, lineWidth: 0.7))
+                    )
 
                     Button {
                         withAnimation(AetherTheme.springSnappy) {

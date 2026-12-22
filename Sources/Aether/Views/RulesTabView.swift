@@ -6,6 +6,14 @@ private enum RulesSubTab: String, CaseIterable, Identifiable {
     case inspect = "测算与生效"
 
     var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .custom: return "list.bullet"
+        case .policy: return "shield.lefthalf.filled"
+        case .inspect: return "magnifyingglass"
+        }
+    }
 }
 
 struct RulesTabView: View {
@@ -70,6 +78,10 @@ struct RulesTabView: View {
                 Task { await store.refreshKernelRules() }
             }
         }
+        .onChange(of: store.rulePolicy.mixedPort) { _, newPort in
+            let str = "\(newPort)"
+            if portText != str { portText = str }
+        }
     }
 
     // MARK: - Header with Liquid Glass Segmented Switcher
@@ -77,6 +89,26 @@ struct RulesTabView: View {
     private var headerBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 8) {
+                if subTab != .custom {
+                    Button {
+                        withAnimation(AetherTheme.springSnappy) {
+                            subTab = .custom
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("返回")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .aetherGlassControl(in: Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity.combined(with: .move(edge: .leading)))
+                }
                 Text("规则")
                     .font(.system(size: 20, weight: .bold, design: .rounded))
                 if !store.customRules.isEmpty {
@@ -100,21 +132,25 @@ struct RulesTabView: View {
                                 subTab = tab
                             }
                         } label: {
-                            Text(tab.rawValue)
-                                .font(.system(size: 11.5, weight: isSel ? .semibold : .medium))
-                                .foregroundStyle(isSel ? Color.primary : Color.secondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background {
-                                    if isSel {
-                                        Capsule()
-                                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))
-                                            .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
-                                            .overlay(Capsule().strokeBorder(AetherTheme.specularRim, lineWidth: 0.6))
-                                            .matchedGeometryEffect(id: "rules_subtab", in: subTabNS)
-                                    }
+                            HStack(spacing: 5) {
+                                Image(systemName: tab.icon)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text(tab.rawValue)
+                                    .font(.system(size: 11.5, weight: isSel ? .semibold : .medium))
+                            }
+                            .foregroundStyle(isSel ? Color.primary : Color.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background {
+                                if isSel {
+                                    Capsule()
+                                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))
+                                        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+                                        .overlay(Capsule().strokeBorder(AetherTheme.specularRim, lineWidth: 0.6))
+                                        .matchedGeometryEffect(id: "rules_subtab", in: subTabNS)
                                 }
-                                .contentShape(Capsule())
+                            }
+                            .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -205,8 +241,8 @@ struct RulesTabView: View {
 
                     if store.customRules.isEmpty {
                         VStack(spacing: 10) {
-                            Text("还没有自定义规则，默认由双通道 AI 防护自动分流")
-                                .font(.system(size: 12))
+                            Text("还没有自定义规则，默认由双通道 AI 防护自动分流（点击下方示例仅填入上方输入框）")
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                             AetherFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                                 quickPresetChip("github.com → 日常海外", type: .domainSuffix, value: "github.com", target: .daily)
@@ -231,10 +267,14 @@ struct RulesTabView: View {
 
     private func quickPresetChip(_ title: String, type: CustomRuleMatchType, value: String, target: CustomRuleTarget) -> some View {
         Button {
-            Task { await store.addCustomRule(matchType: type, value: value, target: target, applyImmediately: false) }
+            withAnimation(AetherTheme.springSnappy) {
+                self.matchType = type
+                self.ruleValue = value
+                self.target = target
+            }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "plus.circle.fill")
+                Image(systemName: "arrow.up.left.circle")
                     .font(.system(size: 10.5))
                     .foregroundStyle(AetherTheme.emerald)
                 Text(title)
@@ -677,12 +717,25 @@ struct RulesTabView: View {
     // MARK: - Floating Liquid Glass Pending Apply Bar
 
     private var pendingApplyGlassBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: "sparkles")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(AetherTheme.emerald)
-            Text("有未生效的规则或防护策略改动")
+            Text("有未生效的规则或策略改动")
                 .font(.system(size: 12, weight: .medium))
+
+            Button {
+                store.discardPendingRuleChanges()
+            } label: {
+                Text("放弃改动")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .background(Capsule().fill(AetherTheme.cardFill))
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isDaemonBusy)
 
             Button {
                 Task { await store.applyPendingRuleChanges() }
@@ -691,7 +744,7 @@ struct RulesTabView: View {
                     if store.isDaemonBusy {
                         ProgressView().controlSize(.mini).scaleEffect(0.75)
                     }
-                    Text("立即应用并热重载")
+                    Text("立即应用")
                         .font(.system(size: 11.5, weight: .semibold))
                 }
                 .foregroundStyle(.white)
@@ -702,8 +755,8 @@ struct RulesTabView: View {
             .buttonStyle(.plain)
             .disabled(store.isDaemonBusy || !store.isConnected)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8.5)
         .aetherGlassControl(in: Capsule(), tint: AetherTheme.emerald, interactive: false)
         .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
     }

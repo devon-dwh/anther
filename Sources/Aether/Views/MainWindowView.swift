@@ -2,6 +2,8 @@ import SwiftUI
 
 struct MainWindowView: View {
     @Environment(ProxyStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
+    let windowCoordinator: MainWindowCoordinator
     @State private var selectedTab: SidebarTab = .overview
     @State private var showReleaseNotesSheet = false
     @Namespace private var navNS
@@ -32,12 +34,14 @@ struct MainWindowView: View {
             }
         }
         .frame(minWidth: 920, minHeight: 620)
+        .background(MainWindowAccessor(coordinator: windowCoordinator))
         .onAppear {
             store.activeTab = selectedTab
-            store.surfaceAppeared()
+            store.setMainWindowVisible(true)
+            windowCoordinator.fallbackOpenWindow = { openWindow(id: "main") }
         }
         .onDisappear {
-            store.surfaceDisappeared()
+            store.setMainWindowVisible(false)
         }
         .onChange(of: selectedTab) { _, newTab in
             store.activeTab = newTab

@@ -145,7 +145,13 @@ struct AetherFlowLayout: Layout {
             usedWidth = max(usedWidth, x)
             x += horizontalSpacing
         }
-        return CGSize(width: proposal.width ?? usedWidth, height: y + rowHeight)
+        let finalWidth: CGFloat
+        if let proposed = proposal.width, proposed.isFinite {
+            finalWidth = proposed
+        } else {
+            finalWidth = usedWidth
+        }
+        return CGSize(width: finalWidth, height: y + rowHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

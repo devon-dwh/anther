@@ -3,6 +3,8 @@ import SwiftUI
 struct MenuBarPopoverView: View {
     @Environment(ProxyStore.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
+    var onOpenMainWindow: (() -> Void)?
     @State private var expandedGroup: String?
 
     var body: some View {
@@ -27,7 +29,7 @@ struct MenuBarPopoverView: View {
         .frame(width: 356)
         .background(.ultraThinMaterial)
         .onAppear {
-            store.surfaceAppeared()
+            store.setPopoverVisible(true)
             if expandedGroup == nil {
                 expandedGroup = store.orderedGroups.first?.name
             }
@@ -38,7 +40,7 @@ struct MenuBarPopoverView: View {
             }
         }
         .onDisappear {
-            store.surfaceDisappeared()
+            store.setPopoverVisible(false)
         }
     }
 
@@ -90,8 +92,13 @@ struct MenuBarPopoverView: View {
                     .help("清空 Fake-IP / DNS 缓存")
 
                     Button {
-                        openWindow(id: "main")
-                        NSApp.activate(ignoringOtherApps: true)
+                        dismiss()
+                        if let onOpenMainWindow {
+                            onOpenMainWindow()
+                        } else {
+                            openWindow(id: "main")
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: 10, weight: .semibold))

@@ -30,7 +30,11 @@ struct ConnectionsTabView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .aetherGlassControl(in: Capsule(), interactive: false)
+                    .background(
+                        Capsule()
+                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+                            .overlay(Capsule().strokeBorder(AetherTheme.specularRim, lineWidth: 0.7))
+                    )
 
                     Text("\(filtered.count) 条")
                         .font(.system(size: 11.5, design: .monospaced))

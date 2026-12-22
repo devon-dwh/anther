@@ -53,9 +53,14 @@ final class ProxyStore {
     // MARK: - Custom AI Rules & Visual Policy
     var customRules: [CustomRuleItem] = []
     var rulePolicy: RulePolicySettings = RulePolicySettings()
-    var hasPendingRuleChanges: Bool = false
+    var committedCustomRules: [CustomRuleItem] = []
+    var committedRulePolicy: RulePolicySettings = RulePolicySettings()
     var activeKernelRules: [MihomoRuleItem] = []
     var isLoadingKernelRules: Bool = false
+
+    var hasPendingRuleChanges: Bool {
+        customRules != committedCustomRules || rulePolicy != committedRulePolicy
+    }
 
     // MARK: - Subscriptions & System Preferences
     var subscriptions: [SubscriptionProfile] = []
@@ -75,10 +80,12 @@ final class ProxyStore {
     // MARK: - Energy & Lightweight Metrics
     var appMemoryMB: Double = 0
     var isStreamingActive: Bool = false
-    var activeSurfaceCount: Int = 0
+    var isMainWindowVisible: Bool = false
+    var isPopoverVisible: Bool = false
+    var hasVisibleSurface: Bool { isMainWindowVisible || isPopoverVisible }
     var activeTab: SidebarTab = .overview {
         didSet {
-            if activeSurfaceCount > 0 {
+            if hasVisibleSurface {
                 updateLogStreamForTab()
             }
         }
@@ -171,20 +178,28 @@ final class ProxyStore {
 
     // MARK: - Visibility-Aware Power Saving (0% CPU when hidden)
 
-    func surfaceAppeared() {
-        activeSurfaceCount += 1
-        refreshAppMemory()
-        launchAtLoginEnabled = SystemMetrics.isLaunchAtLoginEnabled
-        if activeSurfaceCount == 1 {
-            startLiveStreams()
-            updateLogStreamForTab()
-            Task { await refreshCoreSnapshot() }
-        }
+    func setMainWindowVisible(_ visible: Bool) {
+        let wasVisible = hasVisibleSurface
+        isMainWindowVisible = visible
+        handleSurfaceVisibilityTransition(wasVisible: wasVisible, isNowVisible: hasVisibleSurface)
     }
 
-    func surfaceDisappeared() {
-        activeSurfaceCount = max(0, activeSurfaceCount - 1)
-        if activeSurfaceCount == 0 {
+    func setPopoverVisible(_ visible: Bool) {
+        let wasVisible = hasVisibleSurface
+        isPopoverVisible = visible
+        handleSurfaceVisibilityTransition(wasVisible: wasVisible, isNowVisible: hasVisibleSurface)
+    }
+
+    private func handleSurfaceVisibilityTransition(wasVisible: Bool, isNowVisible: Bool) {
+        if isNowVisible {
+            refreshAppMemory()
+            launchAtLoginEnabled = SystemMetrics.isLaunchAtLoginEnabled
+            if !wasVisible {
+                startLiveStreams()
+                updateLogStreamForTab()
+                Task { await refreshCoreSnapshot() }
+            }
+        } else if wasVisible {
             stopLiveStreams()
             stopLogStream()
         }
@@ -261,7 +276,7 @@ final class ProxyStore {
             self.statusMessage = nil
             self.isDaemonInstalled = daemonManager.isInstalled
             await refreshCoreSnapshot()
-            if activeSurfaceCount > 0 {
+            if hasVisibleSurface {
                 stopLiveStreams()
                 startLiveStreams()
                 updateLogStreamForTab()
@@ -521,11 +536,9 @@ final class ProxyStore {
 
         if applyImmediately && isConnected {
             await applyDualChannelHotReload()
-            hasPendingRuleChanges = false
             showToast("规则已生效：\(cleaned) → \(target.label)")
         } else {
-            hasPendingRuleChanges = true
-            showToast("已加入规则列表（点击底部「应用并生效」热重载）")
+            showToast("已加入规则列表（可点击底部「立即应用」或「放弃改动」）")
         }
     }
 
@@ -533,14 +546,12 @@ final class ProxyStore {
         guard let idx = customRules.firstIndex(where: { $0.id == id }) else { return }
         customRules[idx].enabled.toggle()
         saveCustomRules()
-        hasPendingRuleChanges = true
     }
 
     func updateCustomRuleTarget(id: UUID, target: CustomRuleTarget) {
         guard let idx = customRules.firstIndex(where: { $0.id == id }) else { return }
         customRules[idx].target = target
         saveCustomRules()
-        hasPendingRuleChanges = true
     }
 
     func moveCustomRule(id: UUID, delta: Int) {
@@ -551,7 +562,6 @@ final class ProxyStore {
             customRules.swapAt(idx, targetIdx)
         }
         saveCustomRules()
-        hasPendingRuleChanges = true
     }
 
     func removeCustomRule(id: UUID, applyImmediately: Bool = false) async {
@@ -559,21 +569,26 @@ final class ProxyStore {
         saveCustomRules()
         if applyImmediately && isConnected {
             await applyDualChannelHotReload()
-            hasPendingRuleChanges = false
-        } else {
-            hasPendingRuleChanges = true
         }
     }
 
     func updateRulePolicy(_ mutate: (inout RulePolicySettings) -> Void) {
         mutate(&rulePolicy)
         saveRulePolicy()
-        hasPendingRuleChanges = true
+    }
+
+    func discardPendingRuleChanges() {
+        withAnimation(AetherTheme.springSnappy) {
+            customRules = committedCustomRules
+            rulePolicy = committedRulePolicy
+        }
+        saveCustomRules()
+        saveRulePolicy()
+        showToast("已还原未生效的改动")
     }
 
     func applyPendingRuleChanges() async {
         await applyDualChannelHotReload()
-        hasPendingRuleChanges = false
         await refreshKernelRules()
     }
 
@@ -612,16 +627,16 @@ final class ProxyStore {
             }
         }
 
-        // 2. Check active kernel rules (explicit rules first, then MATCH fallback)
+        // 2. Check active kernel rules (Mihomo returns PascalCase like DomainSuffix / ProcessName)
         for rule in activeKernelRules {
-            let t = rule.type.uppercased()
+            let t = rule.type.replacingOccurrences(of: "-", with: "").uppercased()
             let p = rule.payload.lowercased()
             let hit: Bool
             switch t {
             case "DOMAIN": hit = (q == p)
-            case "DOMAIN-SUFFIX": hit = (q == p || q.hasSuffix("." + p))
-            case "DOMAIN-KEYWORD": hit = q.contains(p)
-            case "PROCESS-NAME": hit = (q == p)
+            case "DOMAINSUFFIX": hit = (q == p || q.hasSuffix("." + p))
+            case "DOMAINKEYWORD": hit = q.contains(p)
+            case "PROCESSNAME": hit = (q == p)
             default: hit = false
             }
             if hit {
@@ -1051,17 +1066,18 @@ final class ProxyStore {
             if isUsingAetherDaemon {
                 _ = daemonManager.persistRuntimeConfigIfWritable(yaml)
             }
-            hasPendingRuleChanges = false
+            committedCustomRules = customRules
+            committedRulePolicy = rulePolicy
 
             try? await client.closeAllConnections()
             // Restart live streams cleanly because core reload resets long-lived sockets
-            if activeSurfaceCount > 0 {
+            if hasVisibleSurface {
                 stopLiveStreams()
                 stopLogStream()
             }
             try? await Task.sleep(for: .milliseconds(1200))
             await refreshCoreSnapshot()
-            if activeSurfaceCount > 0 {
+            if hasVisibleSurface {
                 startLiveStreams()
                 updateLogStreamForTab()
             }
@@ -1175,7 +1191,7 @@ final class ProxyStore {
     }
 
     private func updateLogStreamForTab() {
-        guard activeSurfaceCount > 0, activeTab == .logs, !isLogsPaused, let client else {
+        guard hasVisibleSurface, activeTab == .logs, !isLogsPaused, let client else {
             stopLogStream()
             return
         }
@@ -1235,7 +1251,7 @@ final class ProxyStore {
                 guard let self else { return }
                 try? await Task.sleep(for: .seconds(1.8))
                 await self.refreshCoreSnapshot()
-                if self.activeSurfaceCount > 0 {
+                if self.hasVisibleSurface {
                     self.startLiveStreams()
                     self.updateLogStreamForTab()
                 }
@@ -1296,6 +1312,7 @@ final class ProxyStore {
             return
         }
         self.customRules = saved
+        self.committedCustomRules = saved
     }
 
     private func saveCustomRules() {
@@ -1310,6 +1327,7 @@ final class ProxyStore {
             return
         }
         self.rulePolicy = saved
+        self.committedRulePolicy = saved
     }
 
     private func saveRulePolicy() {
