@@ -62,32 +62,6 @@ struct ConnectionsTabView: View {
             .padding(.bottom, 12)
 
             ScrollView(.vertical, showsIndicators: false) {
-                if store.hasTunConflictWarning {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(AetherTheme.coral)
-                        Text("TUN 未生效（被旧 Clash Verge 服务抢占路由），点击右侧一键接管即可恢复所有连接。")
-                            .font(.system(size: 11.5, weight: .medium))
-                        Spacer()
-                        Button("一键修复") {
-                            Task { await store.installIndependentTunDaemon() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(AetherTheme.coral)
-                        .controlSize(.small)
-                        .disabled(store.isDaemonBusy)
-                    }
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(AetherTheme.coral.opacity(0.10))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(AetherTheme.coral.opacity(0.32), lineWidth: 0.7))
-                    )
-                    .padding(.leading, 8)
-                    .padding(.trailing, 20)
-                    .padding(.bottom, 10)
-                }
-
                 LazyVStack(spacing: 7) {
                     ForEach(filtered) { conn in
                         ConnectionRowView(
