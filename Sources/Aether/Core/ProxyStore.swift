@@ -1182,6 +1182,12 @@ final class ProxyStore {
     var isSnifferEnabled: Bool { runtimeConfig?.sniffing == true }
     var isIPv6Blocked: Bool { runtimeConfig?.ipv6 == false }
 
+    /// True when connected to Aether's root TUN daemon, yet Mihomo failed to bring up TUN
+    /// (typically because a competing Clash Verge LaunchDaemon stole utun0 on macOS reboot).
+    var hasTunConflictWarning: Bool {
+        isConnected && isUsingAetherDaemon && runtimeConfig != nil && !isTunEnabled
+    }
+
     // MARK: - Live Streams (Strictly gated by UI visibility, with auto-reconnect!)
 
     private func startLiveStreams() {

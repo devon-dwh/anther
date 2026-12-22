@@ -13,6 +13,7 @@ RT_DIR="$SYS_DIR/runtime"
 SOCK_DIR="/var/run/aether"
 SOCK_PATH="$SOCK_DIR/mihomo.sock"
 PLIST="/Library/LaunchDaemons/com.jisoo.aether.daemon.plist"
+VERGE_SVC="system/io.github.clash-verge-rev.clash-verge-rev.service"
 
 # Locate verified official mihomo binary (prefer bundled inside Aether.app)
 APP_HELPERS="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd)/Helpers/mihomo"
@@ -55,14 +56,32 @@ chmod 600 "$RT_DIR/config.yaml"
 # Validate config with mihomo -t BEFORE switching TUN
 "$BIN_DIR/mihomo" -t -d "$RT_DIR" -f "$RT_DIR/config.yaml"
 
-# Write minimal auditable daemon wrapper (ONLY runs mihomo + grants Unix socket to owner UID)
+# Write minimal auditable daemon wrapper:
+# 1. Ensures no competing Clash Verge TUN core is running on reboot
+# 2. Waits up to 10s on macOS boot until default route interface is ready before starting TUN
+# 3. Grants Unix socket exclusively to owner UID (chmod 600)
 cat > "$BIN_DIR/aether-daemon.sh" << EOF
 #!/bin/sh
 set -e
 mkdir -p "$SOCK_DIR"
 rm -f "$SOCK_PATH"
+
+# Prevent competing Clash Verge TUN service from stealing utun0 on reboot
+/bin/launchctl bootout "$VERGE_SVC" 2>/dev/null || true
+/usr/bin/pkill -x verge-mihomo 2>/dev/null || true
+
+# Wait for macOS primary default route on cold boot (up to 10s)
+w=0
+while [ \$w -lt 20 ]; do
+  if /sbin/route -n get default >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+  w=\$((w + 1))
+done
+
 (
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     if [ -S "$SOCK_PATH" ]; then
       chown ${USER_UID}:staff "$SOCK_PATH"
       chmod 600 "$SOCK_PATH"
@@ -102,19 +121,22 @@ PLIST
 chmod 644 "$PLIST"
 chown root:wheel "$PLIST"
 
-# Gracefully stop Clash Verge GUI/service if running so there is zero TUN utun conflict
+# Gracefully stop AND disable Clash Verge LaunchDaemon so it NEVER steals utun0 after reboot
 pkill -x clash-verge 2>/dev/null || true
-launchctl bootout system/io.github.clash-verge-rev.clash-verge-rev.service 2>/dev/null || true
+launchctl bootout "$VERGE_SVC" 2>/dev/null || true
+launchctl disable "$VERGE_SVC" 2>/dev/null || true
+pkill -x clash-verge-service 2>/dev/null || true
 pkill -x verge-mihomo 2>/dev/null || true
-sleep 0.5
+sleep 0.8
 
 # Load Aether LaunchDaemon
+launchctl enable system/com.jisoo.aether.daemon 2>/dev/null || true
 launchctl bootout system/com.jisoo.aether.daemon 2>/dev/null || true
 launchctl bootstrap system "$PLIST"
 launchctl kickstart -k system/com.jisoo.aether.daemon
 
 # Wait for Unix socket to come up
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   [ -S "$SOCK_PATH" ] && break
   sleep 0.2
 done

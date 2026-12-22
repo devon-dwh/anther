@@ -100,6 +100,8 @@ cfg["log-level"] = "info"
 cfg["ipv6"] = !block_ipv6
 cfg["unified-delay"] = true
 cfg["tcp-concurrent"] = true
+cfg["keep-alive-idle"] = 15
+cfg["keep-alive-interval"] = 15
 cfg["find-process-mode"] = "strict"
 cfg["external-controller"] = ""
 cfg["external-controller-unix"] = sock
@@ -167,7 +169,7 @@ ai_auto_def = {
   "type" => "url-test",
   "url" => "https://www.gstatic.com/generate_204",
   "interval" => 120,
-  "tolerance" => 50,
+  "tolerance" => 30,
   "timeout" => 5000,
   "lazy" => false
 }

@@ -36,8 +36,13 @@ private struct StagedUpdateInfo: Sendable {
 @MainActor
 @Observable
 final class AppUpdaterService {
-    nonisolated static let repoOwner = "16655355004"
+    nonisolated static let repoOwner = "devon-dwh"
     nonisolated static let repoName = "anther"
+    nonisolated static let trustedRepoPrefixes: [String] = [
+        "/devon-dwh/anther/releases",
+        "/devon-dwh/aether/releases",
+        "/16655355004/anther/releases"
+    ]
     nonisolated static let latestReleaseAPI = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest")!
     nonisolated static let releasesPageURL = URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases")!
 
@@ -77,7 +82,7 @@ final class AppUpdaterService {
     @ObservationIgnored private var stagedUpdate: StagedUpdateInfo?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.3"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.4"
     }
 
     var expectedBundleID: String {
@@ -525,8 +530,9 @@ final class AppUpdaterService {
 
         if host == "github.com" {
             let lowerPath = path.lowercased()
-            let prefix = "/\(repoOwner.lowercased())/\(repoName.lowercased())/releases"
-            return lowerPath == prefix || lowerPath.hasPrefix(prefix + "/")
+            return trustedRepoPrefixes.contains { prefix in
+                lowerPath == prefix || lowerPath.hasPrefix(prefix + "/")
+            }
         }
 
         let trustedAssetHosts: Set<String> = [

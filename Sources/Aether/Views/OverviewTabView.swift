@@ -8,6 +8,10 @@ struct OverviewTabView: View {
             VStack(spacing: 14) {
                 topToolbarHeader
 
+                if store.hasTunConflictWarning {
+                    tunConflictWarningBanner
+                }
+
                 // Strict 2x2 Apple Bento Grid: exact 50/50 column widths & matched row heights
                 Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 14) {
                     GridRow {
@@ -452,5 +456,44 @@ struct OverviewTabView: View {
         if name.contains("高速直连") { return "高速直连" }
         if name.contains("反重力") || name.contains("家宽") { return "家宽" }
         return name.replacingOccurrences(of: "美国VPS直连-", with: "")
+    }
+
+    private var tunConflictWarningBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(AetherTheme.coral)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("TUN 虚拟网卡未接管（被其他代理后台服务抢占）")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text("检测到重启后 Clash Verge 等旧服务抢占了系统路由，导致连接数为 0 且 AI 走错线路。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                Task { await store.installIndependentTunDaemon() }
+            } label: {
+                HStack(spacing: 5) {
+                    if store.isDaemonBusy {
+                        ProgressView().controlSize(.mini).scaleEffect(0.75)
+                    }
+                    Text("一键接管并禁用冲突服务")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(AetherTheme.coral))
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isDaemonBusy)
+        }
+        .padding(13)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(AetherTheme.coral.opacity(0.10))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(AetherTheme.coral.opacity(0.32), lineWidth: 0.8))
+        )
     }
 }
