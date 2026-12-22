@@ -51,19 +51,6 @@ struct OverviewTabView: View {
             AetherGlassContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
-                        Task { await store.setProxyEnabled(!store.isProxyEnabled) }
-                    } label: {
-                        Image(systemName: "power")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(store.isProxyEnabled ? AetherTheme.emerald : .secondary)
-                            .frame(width: 30, height: 30)
-                            .aetherGlassControl(in: Circle(), tint: store.isProxyEnabled ? AetherTheme.emerald : nil, interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(store.isTogglingProxy)
-                    .help(store.isProxyEnabled ? "关闭代理（全部直连 · ⌘⇧T）" : "启动代理（⌘⇧T）")
-
-                    Button {
                         store.toggleMaskIPAddresses()
                     } label: {
                         Image(systemName: store.maskIPAddresses ? "eye.slash" : "eye")
@@ -78,7 +65,7 @@ struct OverviewTabView: View {
                     ModeSegmentedControl(selected: store.proxyMode) { mode in
                         Task { await store.setProxyMode(mode) }
                     }
-                    .frame(width: 212)
+                    .frame(width: 224)
                 }
             }
         }
@@ -91,7 +78,7 @@ struct OverviewTabView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     BreathingOrb(
-                        isActive: store.isProxyEnabled && store.isMainWindowVisible,
+                        isActive: store.isConnected && store.isMainWindowVisible,
                         color: store.hasPurityAlert ? AetherTheme.coral : AetherTheme.emerald,
                         size: 8
                     )
@@ -228,7 +215,7 @@ struct OverviewTabView: View {
         AetherCard(padding: 16, cornerRadius: 18, accentTint: AetherTheme.sky) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    BreathingOrb(isActive: store.isProxyEnabled && store.isMainWindowVisible, color: AetherTheme.sky, size: 8)
+                    BreathingOrb(isActive: store.isConnected && store.isMainWindowVisible, color: AetherTheme.sky, size: 8)
                     Text("日常海外")
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()
