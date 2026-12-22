@@ -12,15 +12,15 @@ struct OverviewTabView: View {
                 Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 14) {
                     GridRow {
                         antigravityAIChannelCard
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         dailyOverseasChannelCard
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                     GridRow {
                         liveTrafficCard
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         aiShieldAuditCard
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
             }
@@ -79,6 +79,7 @@ struct OverviewTabView: View {
                                 Text(report.ip)
                                     .font(.system(size: 18, weight: .bold, design: .monospaced))
                                     .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                     .textSelection(.enabled)
                                 Text(report.countryCode)
                                     .font(.system(size: 10, weight: .bold))
@@ -142,9 +143,9 @@ struct OverviewTabView: View {
                     .help("重新检测出口纯净度与 AI 矩阵 (⌘⇧P)")
                 }
 
-                // AI Reachability Matrix Strip
+                // AI Reachability Matrix Strip (responsive wrapping so narrow windows never clip or skew Bento columns)
                 if !store.aiMatrixResults.isEmpty {
-                    HStack(spacing: 5) {
+                    AetherFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
                         ForEach(store.aiMatrixResults) { probe in
                             HStack(spacing: 3.5) {
                                 Circle()
@@ -153,13 +154,15 @@ struct OverviewTabView: View {
                                 Text(probe.name)
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(.primary)
+                                    .fixedSize()
                                 if let ms = probe.latencyMs, probe.reachable {
                                     Text("\(ms)")
                                         .font(.system(size: 9, design: .monospaced))
                                         .foregroundStyle(.secondary)
+                                        .fixedSize()
                                 }
                             }
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, 6.5)
                             .padding(.vertical, 2.5)
                             .background(
                                 Capsule()
@@ -167,6 +170,7 @@ struct OverviewTabView: View {
                             )
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 Spacer(minLength: 2)
@@ -208,6 +212,7 @@ struct OverviewTabView: View {
                             Text(store.purityReport?.dailyIP ?? store.dailyChannelLeafName)
                                 .font(.system(size: 18, weight: .bold, design: .monospaced))
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .textSelection(.enabled)
                             if let colo = store.purityReport?.dailyColo, !colo.isEmpty {
                                 Text(colo)

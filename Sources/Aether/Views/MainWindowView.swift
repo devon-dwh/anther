@@ -31,7 +31,7 @@ struct MainWindowView: View {
                 .zIndex(10)
             }
         }
-        .frame(minWidth: 900, minHeight: 600)
+        .frame(minWidth: 920, minHeight: 620)
         .onAppear {
             store.activeTab = selectedTab
             store.surfaceAppeared()

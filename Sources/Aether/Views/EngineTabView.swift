@@ -44,10 +44,10 @@ struct EngineTabView: View {
                 }
 
                 independentTunDaemonCard
+                subscriptionManagementCard
+                customRulesCard
                 preferencesCard
                 appUpdateCard
-                customRulesCard
-                subscriptionManagementCard
             }
             .padding(.top, 20)
             .padding(.trailing, 20)
@@ -228,37 +228,50 @@ struct EngineTabView: View {
 
     private var preferencesCard: some View {
         AetherCard(padding: 16, cornerRadius: 18) {
-            HStack(spacing: 24) {
-                Toggle(isOn: Binding(
-                    get: { store.launchAtLoginEnabled },
-                    set: { store.setLaunchAtLogin($0) }
-                )) {
+            HStack(spacing: 18) {
+                HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("开机自动启动")
                             .font(.system(size: 13, weight: .medium))
                         Text("原生 macOS 登录项，后台近 0% CPU")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: Binding(
+                        get: { store.launchAtLoginEnabled },
+                        set: { store.setLaunchAtLogin($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 }
-                .toggleStyle(.switch)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Divider().frame(height: 28).opacity(0.4)
+                Divider().frame(height: 30).opacity(0.4)
 
-                Toggle(isOn: Binding(
-                    get: { store.ipDriftGuardEnabled },
-                    set: { store.ipDriftGuardEnabled = $0 }
-                )) {
+                HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("AI 出口飘移守护")
                             .font(.system(size: 13, weight: .medium))
                         Text("唤醒或切换后自动检测 IP 变化与一致性告警")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: Binding(
+                        get: { store.ipDriftGuardEnabled },
+                        set: { store.ipDriftGuardEnabled = $0 }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 }
-                .toggleStyle(.switch)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -267,7 +280,7 @@ struct EngineTabView: View {
     private var appUpdateCard: some View {
         AetherCard(padding: 16, cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 7) {
                             Text("应用自动升级")
@@ -282,19 +295,27 @@ struct EngineTabView: View {
                         Text(updateStatusSubtitle)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
 
-                    Spacer()
+                    Spacer(minLength: 12)
 
-                    Toggle("自动检查", isOn: Binding(
-                        get: { store.updater.autoCheckEnabled },
-                        set: { store.updater.autoCheckEnabled = $0 }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                    HStack(spacing: 6) {
+                        Text("自动检查")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Toggle("", isOn: Binding(
+                            get: { store.updater.autoCheckEnabled },
+                            set: { store.updater.autoCheckEnabled = $0 }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
 
                     updateActionButton
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if case .downloading(_, let progress) = store.updater.status {
                     ProgressView(value: progress)
@@ -302,6 +323,7 @@ struct EngineTabView: View {
                         .tint(AetherTheme.emerald)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

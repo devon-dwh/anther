@@ -31,7 +31,7 @@ struct AetherApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 920, height: 620)
+        .defaultSize(width: 960, height: 640)
         .commands {
             CommandMenu("Aether") {
                 Button("刷新内核状态") {
