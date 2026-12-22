@@ -218,55 +218,66 @@ struct EngineTabView: View {
         }
     }
 
-    // MARK: - System Preferences & AI Guard
+    // MARK: - System Preferences & Privacy Guard
 
     private var preferencesCard: some View {
         AetherCard(padding: 16, cornerRadius: 18) {
-            HStack(spacing: 18) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("开机自动启动")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("原生 macOS 登录项，后台近 0% CPU")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Toggle("", isOn: Binding(
+            VStack(alignment: .leading, spacing: 11) {
+                preferenceToggleRow(
+                    title: "开机自动启动",
+                    subtitle: "原生 macOS 登录项，后台近 0% CPU",
+                    binding: Binding(
                         get: { store.launchAtLoginEnabled },
                         set: { store.setLaunchAtLogin($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    )
+                )
 
-                Divider().frame(height: 30).opacity(0.4)
+                Divider().opacity(0.35)
 
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("AI 出口飘移守护")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("唤醒或切换后自动检测 IP 变化与一致性告警")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    Toggle("", isOn: Binding(
+                preferenceToggleRow(
+                    title: "AI 出口飘移守护",
+                    subtitle: "唤醒或切换节点后自动检测 IP 变化与一致性告警",
+                    binding: Binding(
                         get: { store.ipDriftGuardEnabled },
                         set: { store.ipDriftGuardEnabled = $0 }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    )
+                )
+
+                Divider().opacity(0.35)
+
+                preferenceToggleRow(
+                    title: "IP 打码隐私显示",
+                    subtitle: "隐藏概览、菜单栏与连接中的真实 IP（如 206.•••.•••.179），支持 ⌘⇧H 快捷切换",
+                    binding: Binding(
+                        get: { store.maskIPAddresses },
+                        set: { newVal in
+                            withAnimation(AetherTheme.springSnappy) {
+                                store.maskIPAddresses = newVal
+                            }
+                        }
+                    )
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func preferenceToggleRow(title: String, subtitle: String, binding: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            Toggle("", isOn: binding)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Native Auto Update Card
