@@ -1,0 +1,1155 @@
+import Foundation
+import AppKit
+import SwiftUI
+import Observation
+@preconcurrency import UserNotifications
+
+@MainActor
+@Observable
+final class ProxyStore {
+    // MARK: - Connection & Core State
+    var engineMode: EngineMode = .attach
+    var isConnected: Bool = false
+    var endpointLabel: String = "未连接"
+    var coreVersion: String = "—"
+    var statusMessage: String?
+    var activeToast: ToastBannerItem?
+
+    var proxyMode: ProxyMode = .rule
+    var runtimeConfig: MihomoRuntimeConfig?
+
+    // MARK: - Proxies & Latency
+    var allProxies: [String: MihomoProxyNode] = [:]
+    var orderedGroups: [MihomoProxyNode] = []
+    var providerNames: [String] = []
+    var testingNodes: Set<String> = []
+    var isTestingGroup: Bool = false
+
+    // MARK: - Traffic & Sparkline (Only streamed when UI is visible!)
+    var currentUp: Int64 = 0
+    var currentDown: Int64 = 0
+    var speedHistory: [SpeedPoint] = []
+    var totalUpload: Int64 = 0
+    var totalDownload: Int64 = 0
+
+    // MARK: - Connections
+    var connections: [MihomoConnection] = []
+
+    // MARK: - Live Logs (Strictly streamed ONLY when Logs tab is visible!)
+    var logEntries: [MihomoLogEntry] = []
+    var isLogsPaused: Bool = false
+
+    // MARK: - Exit IP Purity & AI Matrix
+    var purityReport: ExitPurityReport?
+    var purityError: String?
+    var isCheckingPurity: Bool = false
+    var aiMatrixResults: [AIMatrixResult] = []
+    var isCheckingMatrix: Bool = false
+    var ipDriftGuardEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(ipDriftGuardEnabled, forKey: ipDriftGuardKey) }
+    }
+    var lastVerifiedAIExitIP: String?
+
+    // MARK: - Custom AI Rules
+    var customRules: [CustomRuleItem] = []
+
+    // MARK: - Subscriptions & System Preferences
+    var subscriptions: [SubscriptionProfile] = []
+    var selectedSubscriptionID: UUID? {
+        didSet {
+            if let id = selectedSubscriptionID {
+                UserDefaults.standard.set(id.uuidString, forKey: selectedSubKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: selectedSubKey)
+            }
+        }
+    }
+    var standaloneSystemProxy: Bool = true
+    var detectedCoreBinary: String?
+    var launchAtLoginEnabled: Bool = false
+
+    // MARK: - Energy & Lightweight Metrics
+    var appMemoryMB: Double = 0
+    var isStreamingActive: Bool = false
+    var activeSurfaceCount: Int = 0
+    var activeTab: SidebarTab = .overview {
+        didSet {
+            if activeSurfaceCount > 0 {
+                updateLogStreamForTab()
+            }
+        }
+    }
+
+    // MARK: - Daemon & Dual-Channel State
+    var isDaemonInstalled: Bool = false
+    var isDaemonBusy: Bool = false
+    var isUpdatingSubscription: Bool = false
+    var daemonFeedback: String?
+
+    // MARK: - Auto Updater
+    let updater = AppUpdaterService()
+
+    // MARK: - Private Internals
+    private var client: MihomoClient?
+    private let standaloneManager = StandaloneEngineManager()
+    private let daemonManager = DaemonManager()
+    private let probeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 10
+        return URLSession(configuration: cfg)
+    }()
+    private var trafficTask: Task<Void, Never>?
+    private var connectionsTask: Task<Void, Never>?
+    private var logsTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+
+    private let maxHistoryPoints = 36
+    private let maxLogEntries = 400
+    private let subscriptionsKey = "aether.subscriptions.v1"
+    private let selectedSubKey = "aether.selectedSubscriptionID.v1"
+    private let customRulesKey = "aether.customRules.v1"
+    private let ipDriftGuardKey = "aether.ipDriftGuard.v1"
+    private let lastAIExitIPKey = "aether.lastAIExitIP.v1"
+
+    init() {
+        self.detectedCoreBinary = standaloneManager.findMihomoBinary()
+        self.isDaemonInstalled = daemonManager.isInstalled
+        self.launchAtLoginEnabled = SystemMetrics.isLaunchAtLoginEnabled
+        if UserDefaults.standard.object(forKey: ipDriftGuardKey) != nil {
+            self.ipDriftGuardEnabled = UserDefaults.standard.bool(forKey: ipDriftGuardKey)
+        }
+        self.lastVerifiedAIExitIP = UserDefaults.standard.string(forKey: lastAIExitIPKey)
+
+        loadSubscriptions()
+        loadCustomRules()
+        setupSleepWakeObservers()
+        refreshAppMemory()
+
+        updater.onStatusToast = { [weak self] message, isError in
+            self?.showToast(message, isError: isError)
+        }
+        updater.onBeforeRelaunchTerminate = { [weak self] in
+            self?.shutdown()
+        }
+        updater.start()
+
+        Task {
+            if subscriptions.isEmpty, let imported = await standaloneManager.importActiveRemoteSubscriptionIfAvailable() {
+                subscriptions.append(imported)
+                selectedSubscriptionID = imported.id
+                saveSubscriptions()
+            }
+            await connectInitial()
+        }
+    }
+
+    // MARK: - Toast Notifications
+
+    func showToast(_ message: String, isError: Bool = false) {
+        toastTask?.cancel()
+        if isError { statusMessage = message }
+        withAnimation(AetherTheme.springSnappy) {
+            activeToast = ToastBannerItem(message: message, isError: isError)
+        }
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(isError ? 4.5 : 2.8))
+            guard let self, !Task.isCancelled else { return }
+            withAnimation(AetherTheme.springSnappy) {
+                self.activeToast = nil
+            }
+        }
+    }
+
+    // MARK: - Visibility-Aware Power Saving (0% CPU when hidden)
+
+    func surfaceAppeared() {
+        activeSurfaceCount += 1
+        refreshAppMemory()
+        launchAtLoginEnabled = SystemMetrics.isLaunchAtLoginEnabled
+        if activeSurfaceCount == 1 {
+            startLiveStreams()
+            updateLogStreamForTab()
+            Task { await refreshCoreSnapshot() }
+        }
+    }
+
+    func surfaceDisappeared() {
+        activeSurfaceCount = max(0, activeSurfaceCount - 1)
+        if activeSurfaceCount == 0 {
+            stopLiveStreams()
+            stopLogStream()
+        }
+    }
+
+    func shutdown() {
+        updater.stop()
+        stopLiveStreams()
+        stopLogStream()
+        if let s = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(s) }
+        if let w = wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(w) }
+        if standaloneManager.isRunning {
+            standaloneManager.stop(restoreSystemProxy: true)
+        }
+    }
+
+    // MARK: - Connection Management
+
+    func connectInitial() async {
+        // 1. Try all reachable Unix sockets in priority order (skipping stale dead socket files)
+        let socketEndpoints = await Task.detached(priority: .userInitiated) {
+            MihomoClient.discoverActiveEndpoints()
+        }.value
+
+        for endpoint in socketEndpoints {
+            if await attach(to: endpoint, silent: true) {
+                await checkExitPurity(includeMatrix: true)
+                return
+            }
+        }
+
+        // 2. Fallback to common loopback HTTP controller ports
+        for port in [9097, 9090] {
+            let endpoint = ControllerEndpoint.http(host: "127.0.0.1", port: port, secret: nil)
+            if await attach(to: endpoint, silent: true) {
+                await checkExitPurity(includeMatrix: true)
+                return
+            }
+        }
+
+        isConnected = false
+        endpointLabel = "未检测到运行中的内核"
+    }
+
+    func connectCustomHTTP(host: String, port: Int, secret: String?) async {
+        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanHost.isEmpty, (1...65535).contains(port) else {
+            showToast("无效的主机或端口", isError: true)
+            return
+        }
+        let endpoint = ControllerEndpoint.http(
+            host: cleanHost,
+            port: port,
+            secret: secret?.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        stopLiveStreams()
+        stopLogStream()
+        if await attach(to: endpoint, silent: false) {
+            engineMode = .attach
+            showToast("已连接到 \(cleanHost):\(port)")
+            await checkExitPurity(includeMatrix: true)
+        }
+    }
+
+    @discardableResult
+    func attach(to endpoint: ControllerEndpoint, silent: Bool = false) async -> Bool {
+        let newClient = MihomoClient(endpoint: endpoint)
+        do {
+            let ver = try await newClient.fetchVersion()
+            self.client = newClient
+            self.coreVersion = ver.version
+            self.endpointLabel = endpoint.displayLabel
+            self.isConnected = true
+            self.statusMessage = nil
+            self.isDaemonInstalled = daemonManager.isInstalled
+            await refreshCoreSnapshot()
+            if activeSurfaceCount > 0 {
+                stopLiveStreams()
+                startLiveStreams()
+                updateLogStreamForTab()
+            }
+            return true
+        } catch {
+            self.isConnected = false
+            self.statusMessage = error.localizedDescription
+            if !silent {
+                showToast("连接内核失败：\(error.localizedDescription)", isError: true)
+            }
+            return false
+        }
+    }
+
+    func switchEngineMode(_ mode: EngineMode) async {
+        guard mode != engineMode else { return }
+        stopLiveStreams()
+        stopLogStream()
+
+        if mode == .attach {
+            if standaloneManager.isRunning {
+                standaloneManager.stop(restoreSystemProxy: true)
+            }
+            engineMode = .attach
+            await connectInitial()
+        } else {
+            engineMode = .standalone
+            if subscriptions.isEmpty, let imported = standaloneManager.importClashVergeRuntimeIfAvailable() {
+                subscriptions.append(imported)
+                selectedSubscriptionID = imported.id
+                saveSubscriptions()
+            }
+            if let profile = selectedSubscription {
+                await startStandalone(profile: profile)
+            } else {
+                isConnected = false
+                endpointLabel = "请先添加订阅或导入配置"
+                showToast("请先添加订阅后再启动独立内核", isError: true)
+            }
+        }
+    }
+
+    func startStandalone(profile: SubscriptionProfile) async {
+        do {
+            try await standaloneManager.start(
+                profilePath: profile.localPath,
+                enableSystemProxy: standaloneSystemProxy,
+                customRules: customRules
+            )
+            // Wait up to 2.5s for Unix socket to come up
+            for _ in 0..<10 {
+                if UnixSocketHTTPClient(socketPath: StandaloneEngineManager.socketPath).isReachable(timeoutSec: 1) {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            if await attach(to: .unixSocket(StandaloneEngineManager.socketPath), silent: false) {
+                engineMode = .standalone
+                showToast("独立内核已启动（系统代理：\(standaloneSystemProxy ? "开" : "关")）")
+                await checkExitPurity(includeMatrix: true)
+            }
+        } catch {
+            statusMessage = error.localizedDescription
+            isConnected = false
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func stopStandalone() {
+        stopLiveStreams()
+        stopLogStream()
+        standaloneManager.stop(restoreSystemProxy: true)
+        isConnected = false
+        endpointLabel = "独立内核已停止"
+        showToast("已停止独立内核并恢复系统代理")
+    }
+
+    // MARK: - Core Snapshots & Mutations
+
+    func refreshCoreSnapshot() async {
+        guard let client else { return }
+        do {
+            async let cfgTask = client.fetchConfigs()
+            async let proxiesTask = client.fetchProxies()
+
+            let (cfg, proxyResult) = try await (cfgTask, proxiesTask)
+            self.runtimeConfig = cfg
+            if let m = cfg.mode?.lowercased(), let parsed = ProxyMode(rawValue: m) {
+                self.proxyMode = parsed
+            }
+            self.allProxies = proxyResult.proxies
+            self.providerNames = proxyResult.providerNames
+            self.orderedGroups = Self.buildOrderedGroups(from: proxyResult.proxies)
+            self.isConnected = true
+            refreshAppMemory()
+        } catch {
+            self.statusMessage = error.localizedDescription
+        }
+    }
+
+    func setProxyMode(_ mode: ProxyMode) async {
+        guard let client else {
+            showToast("未连接到内核", isError: true)
+            return
+        }
+        let old = proxyMode
+        withAnimation(AetherTheme.springSnappy) {
+            proxyMode = mode
+        }
+        do {
+            try await client.setMode(mode)
+            await refreshCoreSnapshot()
+        } catch {
+            withAnimation(AetherTheme.springSnappy) {
+                proxyMode = old
+            }
+            showToast("切换模式失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func selectNode(group: String, node: String) async {
+        guard let client else { return }
+        do {
+            try await client.selectProxy(group: group, node: node)
+            let snap = try await client.fetchProxies()
+            withAnimation(AetherTheme.springSnappy) {
+                self.allProxies = snap.proxies
+                self.providerNames = snap.providerNames
+                self.orderedGroups = Self.buildOrderedGroups(from: snap.proxies)
+            }
+        } catch {
+            showToast("切换节点失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func testDelay(for nodeName: String) async {
+        guard let client else { return }
+        testingNodes.insert(nodeName)
+        defer { testingNodes.remove(nodeName) }
+        _ = try? await client.testDelay(node: nodeName)
+        await refreshCoreSnapshot()
+    }
+
+    /// Concurrency-capped batch latency test (max 6 concurrent requests to protect FD & bandwidth)
+    /// + dynamic provider healthchecks.
+    func testAllDelays(in group: MihomoProxyNode) async {
+        guard let client, let members = group.all, !members.isEmpty else { return }
+        let targets = members.filter { $0 != "DIRECT" && $0 != "REJECT" && $0 != "REJECT-DROP" && $0 != "PASS" }
+        guard !targets.isEmpty else { return }
+
+        isTestingGroup = true
+        for m in targets { testingNodes.insert(m) }
+        defer {
+            isTestingGroup = false
+            for m in targets { testingNodes.remove(m) }
+        }
+
+        let providers = self.providerNames
+        let maxConcurrency = 6
+
+        await withTaskGroup(of: String?.self) { tg in
+            for pName in providers {
+                tg.addTask {
+                    await client.healthcheckProvider(name: pName)
+                    return nil
+                }
+            }
+
+            var iterator = targets.makeIterator()
+            var inFlight = 0
+
+            while inFlight < maxConcurrency, let next = iterator.next() {
+                inFlight += 1
+                tg.addTask {
+                    _ = try? await client.testDelay(node: next)
+                    return next
+                }
+            }
+
+            for await finished in tg {
+                if let node = finished {
+                    testingNodes.remove(node)
+                    if let next = iterator.next() {
+                        tg.addTask {
+                            _ = try? await client.testDelay(node: next)
+                            return next
+                        }
+                    }
+                }
+            }
+        }
+        await refreshCoreSnapshot()
+    }
+
+    func closeAllConnections() async {
+        guard let client else { return }
+        do {
+            try await client.closeAllConnections()
+            await refreshConnectionsOnce()
+            showToast("已断开全部活跃连接")
+        } catch {
+            showToast("断开连接失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func closeConnection(id: String) async {
+        guard let client else { return }
+        try? await client.closeConnection(id: id)
+        await refreshConnectionsOnce()
+    }
+
+    func flushFakeIPCache() async {
+        guard let client else {
+            showToast("未连接到内核", isError: true)
+            return
+        }
+        do {
+            try await client.flushFakeIPCache()
+            showToast("已清空 Fake-IP 与 DNS 缓存")
+        } catch {
+            showToast("清理缓存失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func copyShellProxyCommand() {
+        let port = runtimeConfig?.mixedPort ?? StandaloneEngineManager.defaultMixedPort
+        _ = SystemMetrics.copyShellProxyCommand(port: port)
+        showToast("已复制终端代理命令（端口 \(port)）")
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try SystemMetrics.setLaunchAtLogin(enabled)
+            launchAtLoginEnabled = SystemMetrics.isLaunchAtLoginEnabled
+            showToast(enabled ? "已开启开机自启" : "已关闭开机自启")
+        } catch {
+            launchAtLoginEnabled = SystemMetrics.isLaunchAtLoginEnabled
+            showToast("开机自启设置失败（需在 Aether.app 中运行）", isError: true)
+        }
+    }
+
+    // MARK: - Custom AI Rules Management
+
+    func addCustomRule(matchType: CustomRuleMatchType, value: String, target: CustomRuleTarget, applyImmediately: Bool = true) async {
+        let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+
+        if let idx = customRules.firstIndex(where: { $0.matchType == matchType && $0.value.caseInsensitiveCompare(cleaned) == .orderedSame }) {
+            customRules[idx].target = target
+        } else {
+            customRules.insert(CustomRuleItem(matchType: matchType, value: cleaned, target: target), at: 0)
+        }
+        saveCustomRules()
+
+        if applyImmediately && isConnected {
+            await applyDualChannelHotReload()
+            showToast("规则已生效：\(cleaned) → \(target.label)")
+        } else {
+            showToast("已添加规则：\(cleaned) → \(target.label)")
+        }
+    }
+
+    func removeCustomRule(id: UUID, applyImmediately: Bool = false) async {
+        customRules.removeAll { $0.id == id }
+        saveCustomRules()
+        if applyImmediately && isConnected {
+            await applyDualChannelHotReload()
+        }
+    }
+
+    // MARK: - Exit IP Purity Verification + AI Reachability Matrix + IP Drift Guard
+
+    var hasPurityAlert: Bool {
+        if let report = purityReport, !report.isIPConsistent {
+            return true
+        }
+        if let score = purityReport?.fraudScore, score > 35 {
+            return true
+        }
+        return false
+    }
+
+    func checkExitPurity(includeMatrix: Bool = false) async {
+        guard !isCheckingPurity else { return }
+        isCheckingPurity = true
+        purityError = nil
+        defer { isCheckingPurity = false }
+
+        let session = self.probeSession
+        let start = Date()
+
+        func fetchTrace(_ urlString: String) async -> (ip: String, colo: String, ms: Int)? {
+            let t0 = Date()
+            guard let url = URL(string: urlString),
+                  let (data, _) = try? await session.data(from: url),
+                  let text = String(data: data, encoding: .utf8) else { return nil }
+            var ip = ""
+            var colo = ""
+            for line in text.split(separator: "\n") {
+                if line.hasPrefix("ip=") { ip = String(line.dropFirst(3)) }
+                else if line.hasPrefix("colo=") { colo = String(line.dropFirst(5)) }
+            }
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            return ip.isEmpty ? nil : (ip, colo, ms)
+        }
+
+        async let ippureResult: IPPureResponse? = {
+            guard let url = URL(string: "https://my.ippure.com/v1/info") else { return nil }
+            guard let (data, _) = try? await session.data(from: url) else { return nil }
+            return try? JSONDecoder().decode(IPPureResponse.self, from: data)
+        }()
+
+        async let claudeTrace = fetchTrace("https://claude.ai/cdn-cgi/trace")
+        async let dailyTrace = fetchTrace("https://cloudflare.com/cdn-cgi/trace")
+
+        let (pure, claude, daily) = await (ippureResult, claudeTrace, dailyTrace)
+        let elapsedMs = claude?.ms ?? Int(Date().timeIntervalSince(start) * 1000)
+
+        if let pure {
+            let report = ExitPurityReport(
+                ip: pure.ip,
+                countryCode: pure.countryCode ?? "??",
+                city: pure.city ?? pure.region ?? "",
+                organization: pure.asOrganization ?? "Unknown",
+                fraudScore: pure.fraudScore,
+                claudeIP: claude?.ip,
+                claudeColo: claude?.colo,
+                dailyIP: daily?.ip,
+                dailyColo: daily?.colo,
+                latencyMs: elapsedMs,
+                checkedAt: Date()
+            )
+            self.purityReport = report
+            evaluateIPDrift(report: report)
+        } else if let claude {
+            let report = ExitPurityReport(
+                ip: claude.ip,
+                countryCode: claude.colo.isEmpty ? "—" : claude.colo,
+                city: claude.colo,
+                organization: "Cloudflare Edge",
+                fraudScore: nil,
+                claudeIP: claude.ip,
+                claudeColo: claude.colo,
+                dailyIP: daily?.ip,
+                dailyColo: daily?.colo,
+                latencyMs: elapsedMs,
+                checkedAt: Date()
+            )
+            self.purityReport = report
+            evaluateIPDrift(report: report)
+        } else {
+            self.purityError = "检测超时或无法连接出口检测节点"
+        }
+
+        if includeMatrix {
+            await checkAIMatrix()
+        }
+    }
+
+    func checkAIMatrix() async {
+        guard !isCheckingMatrix else { return }
+        isCheckingMatrix = true
+        defer { isCheckingMatrix = false }
+
+        let session = self.probeSession
+        let targets: [(id: String, name: String, url: String)] = [
+            ("claude", "Claude", "https://claude.ai/cdn-cgi/trace"),
+            ("openai", "OpenAI", "https://chatgpt.com/cdn-cgi/trace"),
+            ("gemini", "Gemini", "https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta"),
+            ("antigravity", "Antigravity", "https://cloudcode-pa.googleapis.com")
+        ]
+
+        let results = await withTaskGroup(of: (Int, AIMatrixResult).self) { tg in
+            for (idx, item) in targets.enumerated() {
+                tg.addTask {
+                    let t0 = Date()
+                    guard let url = URL(string: item.url) else {
+                        return (idx, AIMatrixResult(id: item.id, name: item.name, reachable: false, latencyMs: nil, detail: nil))
+                    }
+                    var req = URLRequest(url: url, timeoutInterval: 6)
+                    req.httpMethod = item.url.contains("trace") ? "GET" : "HEAD"
+                    do {
+                        let (data, resp) = try await session.data(for: req)
+                        let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                        let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+                        // For Google API root HEAD, 404/401/403 still confirms TLS + routing reachability; 451 means geo-blocked
+                        let ok = code < 500 && code != 451
+                        var detail: String?
+                        if item.url.contains("trace"), let text = String(data: data, encoding: .utf8) {
+                            for line in text.split(separator: "\n") where line.hasPrefix("colo=") {
+                                detail = String(line.dropFirst(5))
+                            }
+                        }
+                        return (idx, AIMatrixResult(id: item.id, name: item.name, reachable: ok, latencyMs: ms, detail: detail))
+                    } catch {
+                        return (idx, AIMatrixResult(id: item.id, name: item.name, reachable: false, latencyMs: nil, detail: nil))
+                    }
+                }
+            }
+            var ordered: [(Int, AIMatrixResult)] = []
+            for await pair in tg { ordered.append(pair) }
+            return ordered.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        self.aiMatrixResults = results
+    }
+
+    private func evaluateIPDrift(report: ExitPurityReport) {
+        let currentIP = report.claudeIP ?? report.ip
+        defer {
+            lastVerifiedAIExitIP = currentIP
+            UserDefaults.standard.set(currentIP, forKey: lastAIExitIPKey)
+        }
+
+        guard ipDriftGuardEnabled else { return }
+
+        if !report.isIPConsistent {
+            let msg = "AI 出口 IP 不一致：IPPure(\(report.ip)) ≠ Claude(\(report.claudeIP ?? "?"))"
+            showToast(msg, isError: true)
+            postLocalNotification(title: "Aether 出口一致性告警", body: msg)
+        } else if let prev = lastVerifiedAIExitIP, !prev.isEmpty, prev != currentIP {
+            let msg = "AI 出口 IP 已变化：\(prev) → \(currentIP)"
+            showToast(msg, isError: true)
+            postLocalNotification(title: "Aether AI 出口飘移提醒", body: msg)
+        }
+    }
+
+    private func postLocalNotification(title: String, body: String) {
+        // Guard against running via `swift run` without an .app bundle identifier
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        Task { @MainActor in
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            try? await center.add(req)
+        }
+    }
+
+    // MARK: - Subscriptions
+
+    var selectedSubscription: SubscriptionProfile? {
+        subscriptions.first { $0.id == selectedSubscriptionID } ?? subscriptions.first
+    }
+
+    func addSubscription(name: String, url: String) async throws {
+        let profile = try await standaloneManager.downloadSubscription(name: name, urlString: url)
+        subscriptions.append(profile)
+        selectedSubscriptionID = profile.id
+        saveSubscriptions()
+        showToast("已添加订阅：\(profile.name)")
+    }
+
+    func updateSubscription(_ profile: SubscriptionProfile) async {
+        guard !profile.url.isEmpty, !isUpdatingSubscription else { return }
+        isUpdatingSubscription = true
+        daemonFeedback = nil
+        defer { isUpdatingSubscription = false }
+
+        do {
+            let refreshed = try await standaloneManager.downloadSubscription(
+                name: profile.name,
+                urlString: profile.url,
+                existingID: profile.id
+            )
+            if let idx = subscriptions.firstIndex(where: { $0.id == profile.id }) {
+                subscriptions[idx] = refreshed
+            }
+            saveSubscriptions()
+            if selectedSubscription?.id == profile.id && isConnected {
+                await applyDualChannelHotReload()
+            }
+            daemonFeedback = "订阅已更新"
+            showToast("订阅「\(refreshed.name)」已更新")
+        } catch {
+            daemonFeedback = error.localizedDescription
+            showToast("更新订阅失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func deleteSubscription(_ profile: SubscriptionProfile) {
+        // Only remove files owned inside Aether's profiles directory
+        if profile.localPath.hasPrefix(standaloneManager.profilesDir.path) {
+            try? FileManager.default.removeItem(atPath: profile.localPath)
+        }
+        subscriptions.removeAll { $0.id == profile.id }
+        if selectedSubscriptionID == profile.id {
+            selectedSubscriptionID = subscriptions.first?.id
+        }
+        saveSubscriptions()
+        showToast("已删除订阅「\(profile.name)」")
+    }
+
+    // MARK: - Computed Helpers & Dual-Channel Accessors
+
+    var isUsingAetherDaemon: Bool {
+        if case .unixSocket(let p) = client?.endpoint {
+            return p == DaemonManager.daemonSocketPath
+        }
+        return false
+    }
+
+    var isUsingStandaloneEngine: Bool {
+        standaloneManager.isRunning
+    }
+
+    var aiChannelGroupNode: MihomoProxyNode? {
+        allProxies[DualChannelConfigGenerator.aiChannelGroup]
+            ?? allProxies["🔒反重力·AI家宽"]
+            ?? allProxies["🇺🇸美国家宽-206"]
+            ?? allProxies["PROXY"]
+    }
+
+    var dailyChannelGroupNode: MihomoProxyNode? {
+        allProxies[DualChannelConfigGenerator.dailyChannelGroup]
+            ?? allProxies["⚡日常海外"]
+    }
+
+    func resolveLeafNode(from groupName: String) -> String {
+        var current = allProxies[groupName]?.now ?? groupName
+        var depth = 0
+        while let next = allProxies[current]?.now, !next.isEmpty, depth < 5 {
+            current = next
+            depth += 1
+        }
+        return current
+    }
+
+    var aiChannelLeafName: String {
+        guard let g = aiChannelGroupNode else { return "未配置" }
+        return resolveLeafNode(from: g.name)
+    }
+
+    var aiChannelDelay: Int? {
+        allProxies[aiChannelLeafName]?.latestDelay
+    }
+
+    var dailyChannelLeafName: String {
+        guard let g = dailyChannelGroupNode else { return "同 AI 通道" }
+        return resolveLeafNode(from: g.name)
+    }
+
+    var dailyChannelDelay: Int? {
+        guard dailyChannelGroupNode != nil else { return aiChannelDelay }
+        return allProxies[dailyChannelLeafName]?.latestDelay
+    }
+
+    var activeExitNodeName: String {
+        if let ai = aiChannelGroupNode {
+            return resolveLeafNode(from: ai.name)
+        }
+        guard let proxyGroup = allProxies["PROXY"] ?? orderedGroups.first else {
+            return "未选择"
+        }
+        return resolveLeafNode(from: proxyGroup.name)
+    }
+
+    var activeExitDelay: Int? {
+        allProxies[activeExitNodeName]?.latestDelay
+    }
+
+    // MARK: - Dual-Channel & Independent TUN Daemon Actions
+
+    /// Finds the selected subscription YAML (or falls back to any available Clash Verge profile).
+    func locateSourceSubscriptionPath() -> String? {
+        if let sel = selectedSubscription, FileManager.default.fileExists(atPath: sel.localPath) {
+            return sel.localPath
+        }
+        return standaloneManager.discoverFallbackClashVergeProfilePath()
+    }
+
+    /// Installs Aether's legitimate root LaunchDaemon with the Dual-Channel config.
+    func installIndependentTunDaemon() async {
+        guard !isDaemonBusy else { return }
+        isDaemonBusy = true
+        daemonFeedback = nil
+        defer { isDaemonBusy = false }
+
+        guard let sourcePath = locateSourceSubscriptionPath() else {
+            daemonFeedback = "未找到源订阅文件（请先添加订阅）"
+            showToast("请先添加订阅后再安装独立 TUN 服务", isError: true)
+            return
+        }
+
+        do {
+            let yaml = try await DualChannelConfigGenerator.generateConfigYAML(
+                fromSourceProfilePath: sourcePath,
+                socketPath: DaemonManager.daemonSocketPath,
+                customRules: customRules
+            )
+            let stagedURL = standaloneManager.runtimeDir.appendingPathComponent("staged-daemon-config.yaml")
+            try yaml.write(to: stagedURL, atomically: true, encoding: .utf8)
+
+            stopLiveStreams()
+            stopLogStream()
+            _ = try await daemonManager.installAndStartDaemon(stagedConfigPath: stagedURL.path)
+            isDaemonInstalled = daemonManager.isInstalled
+
+            for _ in 0..<12 {
+                if daemonManager.isSocketAvailable { break }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+
+            await attach(to: .unixSocket(DaemonManager.daemonSocketPath))
+            engineMode = .standalone
+            daemonFeedback = "独立 TUN 已启动"
+            showToast("独立 TUN 服务已启动")
+            await checkExitPurity(includeMatrix: true)
+        } catch {
+            daemonFeedback = error.localizedDescription
+            showToast(error.localizedDescription, isError: true)
+            await connectInitial()
+        }
+    }
+
+    /// Hot-applies the Dual-Channel config (with custom rules) to the currently connected core,
+    /// AND persists it to disk so reboots keep the updated subscription & rules.
+    func applyDualChannelHotReload() async {
+        guard let client else { return }
+        guard let sourcePath = locateSourceSubscriptionPath() else {
+            daemonFeedback = "未找到源订阅文件"
+            showToast("未找到源订阅文件，请先添加订阅", isError: true)
+            return
+        }
+        isDaemonBusy = true
+        daemonFeedback = nil
+        defer { isDaemonBusy = false }
+
+        do {
+            let sock: String
+            if case .unixSocket(let s) = client.endpoint { sock = s } else { sock = DaemonManager.daemonSocketPath }
+            let yaml = try await DualChannelConfigGenerator.generateConfigYAML(
+                fromSourceProfilePath: sourcePath,
+                socketPath: sock,
+                customRules: customRules
+            )
+            try await client.reloadConfig(yamlPayload: yaml)
+
+            // Persist to daemon runtime config when writable (chown user:staff 600 by install-daemon.sh)
+            if isUsingAetherDaemon {
+                _ = daemonManager.persistRuntimeConfigIfWritable(yaml)
+            }
+
+            try? await client.closeAllConnections()
+            // Restart live streams cleanly because core reload resets long-lived sockets
+            if activeSurfaceCount > 0 {
+                stopLiveStreams()
+                stopLogStream()
+            }
+            try? await Task.sleep(for: .milliseconds(1200))
+            await refreshCoreSnapshot()
+            if activeSurfaceCount > 0 {
+                startLiveStreams()
+                updateLogStreamForTab()
+            }
+            await checkExitPurity(includeMatrix: false)
+            daemonFeedback = "双通道配置已热重载"
+            showToast("双通道配置已更新")
+        } catch {
+            daemonFeedback = error.localizedDescription
+            showToast("热重载失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    /// Cleanly removes Aether's LaunchDaemon with zero leftovers.
+    func uninstallTunDaemon() async {
+        guard !isDaemonBusy else { return }
+        isDaemonBusy = true
+        daemonFeedback = nil
+        defer { isDaemonBusy = false }
+
+        do {
+            stopLiveStreams()
+            stopLogStream()
+            _ = try await daemonManager.uninstallDaemon()
+            isDaemonInstalled = daemonManager.isInstalled
+            isConnected = false
+            endpointLabel = "服务已停止"
+            daemonFeedback = "已卸载"
+            showToast("独立 TUN 服务已干净卸载")
+        } catch {
+            daemonFeedback = error.localizedDescription
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    var isTunEnabled: Bool { runtimeConfig?.tun?.enable == true }
+    var isStrictRoute: Bool { runtimeConfig?.tun?.strictRoute == true }
+    var isSnifferEnabled: Bool { runtimeConfig?.sniffing == true }
+    var isIPv6Blocked: Bool { runtimeConfig?.ipv6 == false }
+
+    // MARK: - Live Streams (Strictly gated by UI visibility, with auto-reconnect!)
+
+    private func startLiveStreams() {
+        guard let client, !isStreamingActive else { return }
+        isStreamingActive = true
+
+        trafficTask = Task { [weak self] in
+            var backoffSec: UInt64 = 1
+            while !Task.isCancelled {
+                guard let self else { break }
+                let stream = client.streamTraffic()
+                var receivedAny = false
+                do {
+                    for try await sample in stream {
+                        guard !Task.isCancelled else { break }
+                        receivedAny = true
+                        backoffSec = 1
+                        self.currentUp = sample.up
+                        self.currentDown = sample.down
+                        let pt = SpeedPoint(timestamp: Date(), up: Double(sample.up), down: Double(sample.down))
+                        self.speedHistory.append(pt)
+                        if self.speedHistory.count > self.maxHistoryPoints {
+                            self.speedHistory.removeFirst(self.speedHistory.count - self.maxHistoryPoints)
+                        }
+                    }
+                } catch {
+                    // Will retry with backoff if still active
+                }
+                guard !Task.isCancelled else { break }
+                if !receivedAny {
+                    backoffSec = min(8, backoffSec * 2)
+                }
+                try? await Task.sleep(for: .seconds(backoffSec))
+            }
+            if let self {
+                self.isStreamingActive = false
+            }
+        }
+
+        connectionsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                let tab = self.activeTab
+                // Full connection snapshot every 2s on Connections, 4s on Overview, 8s elsewhere
+                if tab == .connections || tab == .overview {
+                    await self.refreshConnectionsOnce()
+                }
+                self.refreshAppMemory()
+                let delay: Int = (tab == .connections) ? 2 : (tab == .overview ? 4 : 8)
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func stopLiveStreams() {
+        trafficTask?.cancel()
+        trafficTask = nil
+        connectionsTask?.cancel()
+        connectionsTask = nil
+        isStreamingActive = false
+    }
+
+    // MARK: - Live Kernel Logs Stream (ONLY active when Logs tab is open & unpaused)
+
+    func toggleLogsPaused() {
+        isLogsPaused.toggle()
+        updateLogStreamForTab()
+    }
+
+    func clearLogs() {
+        logEntries.removeAll()
+    }
+
+    private func updateLogStreamForTab() {
+        guard activeSurfaceCount > 0, activeTab == .logs, !isLogsPaused, let client else {
+            stopLogStream()
+            return
+        }
+        guard logsTask == nil else { return }
+
+        logsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                let stream = client.streamLogs(level: "info")
+                do {
+                    for try await entry in stream {
+                        guard !Task.isCancelled else { break }
+                        self.logEntries.append(entry)
+                        if self.logEntries.count > self.maxLogEntries {
+                            self.logEntries.removeFirst(self.logEntries.count - self.maxLogEntries)
+                        }
+                    }
+                } catch {
+                    // Retry cleanly on reload
+                }
+                guard !Task.isCancelled else { break }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func stopLogStream() {
+        logsTask?.cancel()
+        logsTask = nil
+    }
+
+    private func refreshConnectionsOnce() async {
+        guard let client else { return }
+        if let snap = try? await client.fetchConnections() {
+            self.totalUpload = snap.uploadTotal
+            self.totalDownload = snap.downloadTotal
+            self.connections = (snap.connections ?? []).sorted { ($0.download + $0.upload) > ($1.download + $1.upload) }
+        }
+    }
+
+    private func refreshAppMemory() {
+        self.appMemoryMB = SystemMetrics.appMemoryMB()
+    }
+
+    // MARK: - Sleep / Wake Resilience
+
+    private func setupSleepWakeObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+        sleepObserver = nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.stopLiveStreams()
+                self?.stopLogStream()
+            }
+        }
+        wakeObserver = nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                try? await Task.sleep(for: .seconds(1.8))
+                await self.refreshCoreSnapshot()
+                if self.activeSurfaceCount > 0 {
+                    self.startLiveStreams()
+                    self.updateLogStreamForTab()
+                }
+                if self.ipDriftGuardEnabled {
+                    await self.checkExitPurity(includeMatrix: false)
+                }
+            }
+        }
+    }
+
+    private static func buildOrderedGroups(from proxies: [String: MihomoProxyNode]) -> [MihomoProxyNode] {
+        let excluded: Set<String> = ["GLOBAL", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"]
+        let groups = proxies.values.filter { node in
+            node.isGroup && !excluded.contains(node.name)
+        }
+        let priority: [String: Int] = [
+            DualChannelConfigGenerator.aiChannelGroup: 0,
+            DualChannelConfigGenerator.dailyChannelGroup: 1,
+            DualChannelConfigGenerator.aiAutoGroup: 2,
+            DualChannelConfigGenerator.dailyFastGroup: 3,
+            "PROXY": 4
+        ]
+        return groups.sorted { a, b in
+            let pa = priority[a.name] ?? 99
+            let pb = priority[b.name] ?? 99
+            if pa != pb { return pa < pb }
+            let aSel = a.type.lowercased() == "selector"
+            let bSel = b.type.lowercased() == "selector"
+            if aSel != bSel { return aSel }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    private func loadSubscriptions() {
+        guard let data = UserDefaults.standard.data(forKey: subscriptionsKey),
+              let saved = try? JSONDecoder().decode([SubscriptionProfile].self, from: data) else {
+            return
+        }
+        self.subscriptions = saved
+        if let savedIDStr = UserDefaults.standard.string(forKey: selectedSubKey),
+           let savedUUID = UUID(uuidString: savedIDStr),
+           saved.contains(where: { $0.id == savedUUID }) {
+            self.selectedSubscriptionID = savedUUID
+        } else {
+            self.selectedSubscriptionID = saved.first?.id
+        }
+    }
+
+    private func saveSubscriptions() {
+        if let data = try? JSONEncoder().encode(subscriptions) {
+            UserDefaults.standard.set(data, forKey: subscriptionsKey)
+        }
+    }
+
+    private func loadCustomRules() {
+        guard let data = UserDefaults.standard.data(forKey: customRulesKey),
+              let saved = try? JSONDecoder().decode([CustomRuleItem].self, from: data) else {
+            return
+        }
+        self.customRules = saved
+    }
+
+    private func saveCustomRules() {
+        if let data = try? JSONEncoder().encode(customRules) {
+            UserDefaults.standard.set(data, forKey: customRulesKey)
+        }
+    }
+}

@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+build/
+dist/
+*.dmg
+*.zip
+*.sha256
+.DS_Store

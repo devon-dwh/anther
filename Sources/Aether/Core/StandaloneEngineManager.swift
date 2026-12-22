@@ -1,0 +1,323 @@
+import Foundation
+
+/// Manages Aether's own standalone Mihomo engine when running independently of Clash Verge.
+final class StandaloneEngineManager: @unchecked Sendable {
+    static let socketPath = "/tmp/aether-mihomo.sock"
+    static let defaultMixedPort = 7890
+
+    let appSupportDir: URL
+    let profilesDir: URL
+    let runtimeDir: URL
+
+    private var process: Process?
+    private let lock = NSLock()
+
+    init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        self.appSupportDir = base.appendingPathComponent("Aether", isDirectory: true)
+        self.profilesDir = appSupportDir.appendingPathComponent("profiles", isDirectory: true)
+        self.runtimeDir = appSupportDir.appendingPathComponent("runtime", isDirectory: true)
+        try? FileManager.default.createDirectory(at: profilesDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+    }
+
+    /// Finds an available Mihomo core binary (bundled inside Aether.app/Contents/Helpers, Homebrew, or Clash Verge).
+    func findMihomoBinary() -> String? {
+        var candidates: [String] = []
+        candidates.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mihomo").path)
+        if let bundleExec = Bundle.main.executableURL?.deletingLastPathComponent() {
+            candidates.append(bundleExec.appendingPathComponent("mihomo").path)
+        }
+        if let resPath = Bundle.main.resourcePath {
+            candidates.append((resPath as NSString).appendingPathComponent("mihomo"))
+        }
+        candidates.append(contentsOf: [
+            "/Library/Application Support/Aether/bin/mihomo",
+            "/opt/homebrew/bin/mihomo",
+            "/usr/local/bin/mihomo",
+            "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
+        ])
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return process?.isRunning == true
+    }
+
+    func downloadSubscription(name: String, urlString: String, existingID: UUID? = nil) async throws -> SubscriptionProfile {
+        let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmedURL),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            throw NSError(domain: "Aether", code: 1, userInfo: [NSLocalizedDescriptionKey: "订阅链接格式无效（需要 http/https）"])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.setValue("clash.meta/v1.19", forHTTPHeaderField: "User-Agent")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        var upload: Int64 = 0
+        var download: Int64 = 0
+        var total: Int64 = 0
+        var expire: Int64 = 0
+
+        if let http = resp as? HTTPURLResponse {
+            guard (200..<300).contains(http.statusCode) else {
+                throw NSError(domain: "Aether", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "下载订阅失败 (HTTP \(http.statusCode))"])
+            }
+            if let userinfo = http.value(forHTTPHeaderField: "Subscription-Userinfo")
+                ?? http.value(forHTTPHeaderField: "subscription-userinfo") {
+                let parsed = Self.parseUserinfo(userinfo)
+                upload = parsed.upload
+                download = parsed.download
+                total = parsed.total
+                expire = parsed.expire
+            }
+        }
+        guard !data.isEmpty else {
+            throw NSError(domain: "Aether", code: 2, userInfo: [NSLocalizedDescriptionKey: "订阅返回内容为空"])
+        }
+        let id = existingID ?? UUID()
+        let fileURL = profilesDir.appendingPathComponent("\(id.uuidString).yaml")
+        try data.write(to: fileURL, options: .atomic)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SubscriptionProfile(
+            id: id,
+            name: trimmedName.isEmpty ? (url.host ?? "订阅") : trimmedName,
+            url: trimmedURL,
+            localPath: fileURL.path,
+            updatedAt: Date(),
+            aiShieldEnabled: true,
+            uploadBytes: upload,
+            downloadBytes: download,
+            totalBytes: total,
+            expireTimestamp: expire
+        )
+    }
+
+    static func parseUserinfo(_ header: String) -> (upload: Int64, download: Int64, total: Int64, expire: Int64) {
+        var up: Int64 = 0, down: Int64 = 0, total: Int64 = 0, exp: Int64 = 0
+        for part in header.split(separator: ";") {
+            let kv = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
+            guard kv.count == 2, let val = Int64(kv[1].trimmingCharacters(in: .whitespaces)) else { continue }
+            switch kv[0].lowercased() {
+            case "upload": up = val
+            case "download": down = val
+            case "total": total = val
+            case "expire": exp = val
+            default: break
+            }
+        }
+        return (up, down, total, exp)
+    }
+
+    /// Auto-imports the active remote subscription (URL + traffic usage) from existing Clash Verge profiles.yaml if present.
+    func importActiveRemoteSubscriptionIfAvailable() async -> SubscriptionProfile? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let vergeDir = home.appendingPathComponent("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev")
+        let profilesYAML = vergeDir.appendingPathComponent("profiles.yaml")
+        guard FileManager.default.fileExists(atPath: profilesYAML.path) else { return nil }
+
+        let ruby = #"""
+require 'yaml'
+require 'json'
+p = YAML.load_file(ARGV[0]) || {}
+cur = p["current"]
+item = (p["items"] || []).find { |x| x["uid"] == cur && x["type"] == "remote" }
+item ||= (p["items"] || []).find { |x| x["type"] == "remote" && x["url"] }
+exit 1 unless item
+extra = item["extra"] || {}
+puts JSON.generate({
+  "name" => item["name"] || "默认订阅",
+  "url" => item["url"] || "",
+  "file" => item["file"] || "",
+  "updated" => item["updated"] || 0,
+  "upload" => extra["upload"] || 0,
+  "download" => extra["download"] || 0,
+  "total" => extra["total"] || 0,
+  "expire" => extra["expire"] || 0
+})
+"""#
+        guard let result = try? await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-e", ruby, profilesYAML.path]),
+              result.status == 0,
+              let data = result.stdout.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let fileName = obj["file"] as? String, !fileName.isEmpty else {
+            return nil
+        }
+
+        let srcFile = vergeDir.appendingPathComponent("profiles").appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: srcFile.path) else { return nil }
+
+        let id = UUID()
+        let dest = profilesDir.appendingPathComponent("\(id.uuidString).yaml")
+        try? FileManager.default.removeItem(at: dest)
+        try? FileManager.default.copyItem(at: srcFile, to: dest)
+
+        let updatedTs = (obj["updated"] as? NSNumber)?.doubleValue ?? 0
+        return SubscriptionProfile(
+            id: id,
+            name: (obj["name"] as? String) ?? "默认订阅",
+            url: (obj["url"] as? String) ?? "",
+            localPath: dest.path,
+            updatedAt: updatedTs > 0 ? Date(timeIntervalSince1970: updatedTs) : Date(),
+            aiShieldEnabled: true,
+            uploadBytes: (obj["upload"] as? NSNumber)?.int64Value ?? 0,
+            downloadBytes: (obj["download"] as? NSNumber)?.int64Value ?? 0,
+            totalBytes: (obj["total"] as? NSNumber)?.int64Value ?? 0,
+            expireTimestamp: (obj["expire"] as? NSNumber)?.int64Value ?? 0
+        )
+    }
+
+    /// Finds any remote YAML profile inside Clash Verge profiles directory as a fallback source.
+    func discoverFallbackClashVergeProfilePath() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let profilesDir = home.appendingPathComponent("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles")
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: profilesDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        let yamls = items.filter { $0.pathExtension.lowercased() == "yaml" || $0.pathExtension.lowercased() == "yml" }
+        let sorted = yamls.sorted { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da > db
+        }
+        return sorted.first?.path
+    }
+
+    /// Imports an existing Clash Verge merged config if present.
+    func importClashVergeRuntimeIfAvailable() -> SubscriptionProfile? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let vergeMerged = home
+            .appendingPathComponent("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/clash-verge.yaml")
+        guard FileManager.default.fileExists(atPath: vergeMerged.path) else { return nil }
+        let dest = profilesDir.appendingPathComponent("imported-clash-verge.yaml")
+        try? FileManager.default.removeItem(at: dest)
+        try? FileManager.default.copyItem(at: vergeMerged, to: dest)
+        return SubscriptionProfile(
+            name: "已导入 · 本机配置",
+            url: "",
+            localPath: dest.path,
+            updatedAt: Date(),
+            aiShieldEnabled: true
+        )
+    }
+
+    func start(profilePath: String, enableSystemProxy: Bool = true, customRules: [CustomRuleItem] = []) async throws {
+        guard let binary = findMihomoBinary() else {
+            throw NSError(domain: "Aether", code: 404, userInfo: [
+                NSLocalizedDescriptionKey: "未找到 mihomo 内核（请安装 brew install mihomo 或使用已打包的 Aether.app）"
+            ])
+        }
+
+        stop(restoreSystemProxy: false)
+
+        // Generate dual-channel config (with TUN disabled for unprivileged standalone mode)
+        let generatedYAML: String
+        if let dual = try? await DualChannelConfigGenerator.generateConfigYAML(
+            fromSourceProfilePath: profilePath,
+            socketPath: Self.socketPath,
+            customRules: customRules
+        ) {
+            generatedYAML = prepareStandaloneYAML(dual)
+        } else {
+            let rawYAML = try String(contentsOfFile: profilePath, encoding: .utf8)
+            generatedYAML = prepareStandaloneYAML(rawYAML)
+        }
+
+        let runtimeConfigURL = runtimeDir.appendingPathComponent("config.yaml")
+        try generatedYAML.write(to: runtimeConfigURL, atomically: true, encoding: .utf8)
+
+        syncAssetsIfNeeded()
+        try? FileManager.default.removeItem(atPath: Self.socketPath)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binary)
+        proc.arguments = [
+            "-d", runtimeDir.path,
+            "-f", runtimeConfigURL.path,
+            "-ext-ctl-unix", Self.socketPath
+        ]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+
+        lock.withLock {
+            process = proc
+        }
+
+        if enableSystemProxy {
+            await SystemMetrics.setSystemProxyAsync(enabled: true, port: Self.defaultMixedPort)
+        }
+    }
+
+    func stop(restoreSystemProxy: Bool = true) {
+        lock.lock()
+        let p = process
+        process = nil
+        lock.unlock()
+
+        if let p, p.isRunning {
+            p.terminate()
+            p.waitUntilExit()
+        }
+        try? FileManager.default.removeItem(atPath: Self.socketPath)
+        if restoreSystemProxy {
+            SystemMetrics.setSystemProxy(enabled: false, port: Self.defaultMixedPort)
+        }
+    }
+
+    private func prepareStandaloneYAML(_ yaml: String) -> String {
+        var lines = yaml.components(separatedBy: .newlines)
+        var hasMixedPort = false
+        var hasExtUnix = false
+        var inTun = false
+
+        for i in lines.indices {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("mixed-port:") {
+                lines[i] = "mixed-port: \(Self.defaultMixedPort)"
+                hasMixedPort = true
+            } else if trimmed.hasPrefix("external-controller-unix:") {
+                lines[i] = "external-controller-unix: \(Self.socketPath)"
+                hasExtUnix = true
+            } else if trimmed == "tun:" {
+                inTun = true
+            } else if inTun {
+                if !lines[i].hasPrefix(" ") && !lines[i].hasPrefix("\t") && !trimmed.isEmpty {
+                    inTun = false
+                } else if trimmed.hasPrefix("enable:") {
+                    lines[i] = "  enable: false"
+                }
+            }
+        }
+
+        if !hasMixedPort {
+            lines.insert("mixed-port: \(Self.defaultMixedPort)", at: 0)
+        }
+        if !hasExtUnix {
+            lines.insert("external-controller-unix: \(Self.socketPath)", at: 0)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func syncAssetsIfNeeded() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let sources = [
+            URL(fileURLWithPath: "/Library/Application Support/Aether/runtime"),
+            home.appendingPathComponent("Library/Application Support/io.github.clash-verge-rev.clash-verge-rev")
+        ]
+        for dir in sources {
+            for sub in ["ruleset", "proxy_providers", "Country.mmdb", "geoip.dat", "geosite.dat"] {
+                let src = dir.appendingPathComponent(sub)
+                let dst = runtimeDir.appendingPathComponent(sub)
+                if FileManager.default.fileExists(atPath: src.path),
+                   !FileManager.default.fileExists(atPath: dst.path) {
+                    try? FileManager.default.createSymbolicLink(at: dst, withDestinationURL: src)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,247 @@
+import Foundation
+
+enum ControllerEndpoint: Equatable, Sendable {
+    case unixSocket(String)
+    case http(host: String, port: Int, secret: String?)
+
+    var displayLabel: String {
+        switch self {
+        case .unixSocket(let path):
+            return "Unix · \((path as NSString).lastPathComponent)"
+        case .http(let host, let port, _):
+            return "HTTP · \(host):\(port)"
+        }
+    }
+}
+
+/// Strict RFC 3986 unreserved character set for encoding single path segments & query values
+/// (correctly percent-encodes `/`, `?`, `#`, `&`, `=`, `+`, spaces, and emoji/CJK).
+private extension String {
+    static let rfc3986Unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+    var percentEncodedComponent: String {
+        addingPercentEncoding(withAllowedCharacters: Self.rfc3986Unreserved) ?? self
+    }
+}
+
+/// Unified Mihomo controller client supporting both Unix Domain Sockets and HTTP REST.
+final class MihomoClient: Sendable {
+    let endpoint: ControllerEndpoint
+    private let session: URLSession
+
+    init(endpoint: ControllerEndpoint) {
+        self.endpoint = endpoint
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 12
+        cfg.connectionProxyDictionary = [:] // Never proxy loopback controller calls
+        self.session = URLSession(configuration: cfg)
+    }
+
+    /// Returns all candidate Unix socket paths in priority order (prefers Aether's own TUN daemon first),
+    /// filtering out stale socket files that are not actually listening.
+    static func discoverActiveEndpoints() -> [ControllerEndpoint] {
+        let uid = getuid()
+        let candidates = [
+            DaemonManager.daemonSocketPath,
+            StandaloneEngineManager.socketPath,
+            "/var/run/clash-verge-service/users/\(uid)/verge-mihomo.sock",
+            "/var/run/clash-verge-service/verge-mihomo.sock",
+            "/tmp/verge-mihomo.sock",
+            "/tmp/mihomo.sock"
+        ]
+        var reachable: [ControllerEndpoint] = []
+        for path in candidates where FileManager.default.fileExists(atPath: path) {
+            if UnixSocketHTTPClient(socketPath: path).isReachable(timeoutSec: 1) {
+                reachable.append(.unixSocket(path))
+            }
+        }
+        return reachable
+    }
+
+    static func discoverActiveEndpoint() -> ControllerEndpoint? {
+        discoverActiveEndpoints().first
+    }
+
+    private func send(method: String, path: String, body: Data? = nil, timeoutSec: Int = 8) async throws -> Data {
+        switch endpoint {
+        case .unixSocket(let socketPath):
+            let client = UnixSocketHTTPClient(socketPath: socketPath)
+            let res = try await client.request(method: method, path: path, body: body, timeoutSec: timeoutSec)
+            guard (200..<300).contains(res.statusCode) else {
+                let text = String(data: res.body, encoding: .utf8) ?? ""
+                throw SocketHTTPError.httpStatus(res.statusCode, text)
+            }
+            return res.body
+
+        case .http(let host, let port, let secret):
+            guard let url = URL(string: "http://\(host):\(port)\(path)") else {
+                throw SocketHTTPError.invalidPath
+            }
+            var req = URLRequest(url: url, timeoutInterval: TimeInterval(timeoutSec))
+            req.httpMethod = method
+            if let secret, !secret.isEmpty {
+                req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+            }
+            if let body {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = body
+            }
+            let (data, resp) = try await session.data(for: req)
+            if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                let text = String(data: data, encoding: .utf8) ?? ""
+                throw SocketHTTPError.httpStatus(http.statusCode, text)
+            }
+            return data
+        }
+    }
+
+    func fetchVersion() async throws -> MihomoVersion {
+        let data = try await send(method: "GET", path: "/version")
+        return try JSONDecoder().decode(MihomoVersion.self, from: data)
+    }
+
+    func fetchConfigs() async throws -> MihomoRuntimeConfig {
+        let data = try await send(method: "GET", path: "/configs")
+        return try JSONDecoder().decode(MihomoRuntimeConfig.self, from: data)
+    }
+
+    func setMode(_ mode: ProxyMode) async throws {
+        let body = try JSONEncoder().encode(["mode": mode.rawValue])
+        _ = try await send(method: "PATCH", path: "/configs", body: body)
+    }
+
+    func fetchProxies() async throws -> (proxies: [String: MihomoProxyNode], providerNames: [String]) {
+        async let proxiesData = send(method: "GET", path: "/proxies")
+        async let providersData: Data? = try? await send(method: "GET", path: "/providers/proxies")
+
+        var merged = try JSONDecoder().decode(MihomoProxiesResponse.self, from: try await proxiesData).proxies
+        var providerNames: [String] = []
+
+        // Merge nodes from all proxy-providers so their type, UDP flag, and delay history always display
+        if let pData = await providersData,
+           let pResp = try? JSONDecoder().decode(MihomoProxyProvidersResponse.self, from: pData) {
+            for (name, entry) in pResp.providers {
+                if name != "default" {
+                    providerNames.append(name)
+                }
+                for node in entry.proxies ?? [] {
+                    if let existing = merged[node.name] {
+                        if existing.latestDelay == nil && node.latestDelay != nil {
+                            merged[node.name] = node
+                        }
+                    } else {
+                        merged[node.name] = node
+                    }
+                }
+            }
+        }
+        return (merged, providerNames.sorted())
+    }
+
+    func healthcheckProvider(name: String) async {
+        let encoded = name.percentEncodedComponent
+        _ = try? await send(method: "GET", path: "/providers/proxies/\(encoded)/healthcheck", timeoutSec: 8)
+    }
+
+    func selectProxy(group: String, node: String) async throws {
+        let encoded = group.percentEncodedComponent
+        let body = try JSONEncoder().encode(["name": node])
+        _ = try await send(method: "PUT", path: "/proxies/\(encoded)", body: body)
+    }
+
+    func testDelay(node: String, url: String = "https://www.gstatic.com/generate_204", timeoutMs: Int = 4500) async throws -> Int {
+        let encodedNode = node.percentEncodedComponent
+        let encodedURL = url.percentEncodedComponent
+        let data = try await send(
+            method: "GET",
+            path: "/proxies/\(encodedNode)/delay?timeout=\(timeoutMs)&url=\(encodedURL)",
+            timeoutSec: 7
+        )
+        let res = try JSONDecoder().decode(MihomoDelayResponse.self, from: data)
+        return res.delay ?? 0
+    }
+
+    func fetchConnections() async throws -> MihomoConnectionsSnapshot {
+        let data = try await send(method: "GET", path: "/connections")
+        return try JSONDecoder().decode(MihomoConnectionsSnapshot.self, from: data)
+    }
+
+    func closeAllConnections() async throws {
+        _ = try await send(method: "DELETE", path: "/connections")
+    }
+
+    func closeConnection(id: String) async throws {
+        let encoded = id.percentEncodedComponent
+        _ = try await send(method: "DELETE", path: "/connections/\(encoded)")
+    }
+
+    func flushFakeIPCache() async throws {
+        _ = try await send(method: "POST", path: "/cache/fakeip/flush")
+    }
+
+    func reloadConfig(yamlPayload: String) async throws {
+        let body = try JSONEncoder().encode(["payload": yamlPayload])
+        _ = try await send(method: "PUT", path: "/configs?force=true", body: body, timeoutSec: 12)
+    }
+
+    func streamTraffic() -> AsyncThrowingStream<MihomoTrafficSample, Error> {
+        streamJSONLines(path: "/traffic", as: MihomoTrafficSample.self)
+    }
+
+    func streamLogs(level: String = "info") -> AsyncThrowingStream<MihomoLogEntry, Error> {
+        let encodedLevel = level.percentEncodedComponent
+        return streamJSONLines(path: "/logs?level=\(encodedLevel)", as: MihomoLogEntry.self)
+    }
+
+    private func streamJSONLines<T: Decodable & Sendable>(path: String, as type: T.Type) -> AsyncThrowingStream<T, Error> {
+        switch endpoint {
+        case .unixSocket(let socketPath):
+            let client = UnixSocketHTTPClient(socketPath: socketPath)
+            let lineStream = client.streamLines(path: path)
+            return AsyncThrowingStream { continuation in
+                let task = Task {
+                    do {
+                        for try await line in lineStream {
+                            if let data = line.data(using: .utf8),
+                               let item = try? JSONDecoder().decode(T.self, from: data) {
+                                continuation.yield(item)
+                            }
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+
+        case .http(let host, let port, let secret):
+            return AsyncThrowingStream { continuation in
+                let task = Task {
+                    guard let url = URL(string: "http://\(host):\(port)\(path)") else {
+                        continuation.finish()
+                        return
+                    }
+                    var req = URLRequest(url: url)
+                    if let secret, !secret.isEmpty {
+                        req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+                    }
+                    do {
+                        let (bytes, _) = try await session.bytes(for: req)
+                        for try await line in bytes.lines {
+                            if let data = line.data(using: .utf8),
+                               let item = try? JSONDecoder().decode(T.self, from: data) {
+                                continuation.yield(item)
+                            }
+                        }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+    }
+}
