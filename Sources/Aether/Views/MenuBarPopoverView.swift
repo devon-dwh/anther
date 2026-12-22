@@ -64,6 +64,7 @@ struct MenuBarPopoverView: View {
                     ))
                     .labelsHidden()
                     .toggleStyle(.switch)
+                    .tint(AetherTheme.emerald)
                     .controlSize(.mini)
                     .disabled(store.isTogglingProxy)
                     .help(store.isProxyEnabled ? "关闭代理 (⌘⇧T)" : "启动代理 (⌘⇧T)")

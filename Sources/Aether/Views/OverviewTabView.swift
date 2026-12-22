@@ -48,44 +48,38 @@ struct OverviewTabView: View {
 
             Spacer()
 
-            HStack(spacing: 8) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(store.isProxyEnabled ? AetherTheme.emerald : Color.secondary.opacity(0.45))
-                        .frame(width: 6.5, height: 6.5)
-                    Text(store.isProxyEnabled ? "代理开启" : "代理关闭")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(store.isProxyEnabled ? .primary : .secondary)
-                    Toggle("", isOn: Binding(
-                        get: { store.isProxyEnabled },
-                        set: { enabled in Task { await store.setProxyEnabled(enabled) } }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+            AetherGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await store.setProxyEnabled(!store.isProxyEnabled) }
+                    } label: {
+                        Image(systemName: "power")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(store.isProxyEnabled ? AetherTheme.emerald : .secondary)
+                            .frame(width: 30, height: 30)
+                            .aetherGlassControl(in: Circle(), tint: store.isProxyEnabled ? AetherTheme.emerald : nil, interactive: true)
+                    }
+                    .buttonStyle(.plain)
                     .disabled(store.isTogglingProxy)
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5.5)
-                .aetherGlassControl(in: Capsule(), tint: store.isProxyEnabled ? AetherTheme.emerald : nil, interactive: false)
-                .help(store.isProxyEnabled ? "关闭代理，切换为全部直连 (⌘⇧T)" : "启动代理，恢复分流 (⌘⇧T)")
+                    .help(store.isProxyEnabled ? "关闭代理（全部直连 · ⌘⇧T）" : "启动代理（⌘⇧T）")
 
-                Button {
-                    store.toggleMaskIPAddresses()
-                } label: {
-                    Image(systemName: store.maskIPAddresses ? "eye.slash" : "eye")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(store.maskIPAddresses ? AetherTheme.emerald : .secondary)
-                        .frame(width: 30, height: 30)
-                        .aetherGlassControl(in: Circle(), tint: store.maskIPAddresses ? AetherTheme.emerald : nil, interactive: true)
-                }
-                .buttonStyle(.plain)
-                .help(store.maskIPAddresses ? "显示完整 IP (⌘⇧H)" : "开启 IP 打码保护 (⌘⇧H)")
+                    Button {
+                        store.toggleMaskIPAddresses()
+                    } label: {
+                        Image(systemName: store.maskIPAddresses ? "eye.slash" : "eye")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(store.maskIPAddresses ? AetherTheme.emerald : .secondary)
+                            .frame(width: 30, height: 30)
+                            .aetherGlassControl(in: Circle(), tint: store.maskIPAddresses ? AetherTheme.emerald : nil, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help(store.maskIPAddresses ? "显示完整 IP (⌘⇧H)" : "开启 IP 打码保护 (⌘⇧H)")
 
-                ModeSegmentedControl(selected: store.proxyMode) { mode in
-                    Task { await store.setProxyMode(mode) }
+                    ModeSegmentedControl(selected: store.proxyMode) { mode in
+                        Task { await store.setProxyMode(mode) }
+                    }
+                    .frame(width: 212)
                 }
-                .frame(width: 204)
             }
         }
     }
