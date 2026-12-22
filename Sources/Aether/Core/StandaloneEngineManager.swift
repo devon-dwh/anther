@@ -10,6 +10,7 @@ final class StandaloneEngineManager: @unchecked Sendable {
     let runtimeDir: URL
 
     private var process: Process?
+    private var activeMixedPort: Int = defaultMixedPort
     private let lock = NSLock()
 
     init() {
@@ -219,18 +220,21 @@ puts JSON.generate({
 
         stop(restoreSystemProxy: false)
 
+        let port = (1024...65535).contains(policy.mixedPort) ? policy.mixedPort : Self.defaultMixedPort
+
         // Generate dual-channel config (with TUN disabled for unprivileged standalone mode)
         let generatedYAML: String
         if let dual = try? await DualChannelConfigGenerator.generateConfigYAML(
             fromSourceProfilePath: profilePath,
             socketPath: Self.socketPath,
             customRules: customRules,
-            policy: policy
+            policy: policy,
+            enableTun: false
         ) {
-            generatedYAML = prepareStandaloneYAML(dual)
+            generatedYAML = prepareStandaloneYAML(dual, mixedPort: port)
         } else {
             let rawYAML = try String(contentsOfFile: profilePath, encoding: .utf8)
-            generatedYAML = prepareStandaloneYAML(rawYAML)
+            generatedYAML = prepareStandaloneYAML(rawYAML, mixedPort: port)
         }
 
         let runtimeConfigURL = runtimeDir.appendingPathComponent("config.yaml")
@@ -252,18 +256,20 @@ puts JSON.generate({
 
         lock.withLock {
             process = proc
+            activeMixedPort = port
         }
 
         if enableSystemProxy {
-            await SystemMetrics.setSystemProxyAsync(enabled: true, port: Self.defaultMixedPort)
+            await SystemMetrics.setSystemProxyAsync(enabled: true, port: port)
         }
     }
 
     func stop(restoreSystemProxy: Bool = true) {
-        lock.lock()
-        let p = process
-        process = nil
-        lock.unlock()
+        let (p, port): (Process?, Int) = lock.withLock {
+            let cur = process
+            process = nil
+            return (cur, activeMixedPort)
+        }
 
         if let p, p.isRunning {
             p.terminate()
@@ -271,11 +277,11 @@ puts JSON.generate({
         }
         try? FileManager.default.removeItem(atPath: Self.socketPath)
         if restoreSystemProxy {
-            SystemMetrics.setSystemProxy(enabled: false, port: Self.defaultMixedPort)
+            SystemMetrics.setSystemProxy(enabled: false, port: port)
         }
     }
 
-    private func prepareStandaloneYAML(_ yaml: String) -> String {
+    private func prepareStandaloneYAML(_ yaml: String, mixedPort: Int) -> String {
         var lines = yaml.components(separatedBy: .newlines)
         var hasMixedPort = false
         var hasExtUnix = false
@@ -284,7 +290,7 @@ puts JSON.generate({
         for i in lines.indices {
             let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("mixed-port:") {
-                lines[i] = "mixed-port: \(Self.defaultMixedPort)"
+                lines[i] = "mixed-port: \(mixedPort)"
                 hasMixedPort = true
             } else if trimmed.hasPrefix("external-controller-unix:") {
                 lines[i] = "external-controller-unix: \(Self.socketPath)"
@@ -301,7 +307,7 @@ puts JSON.generate({
         }
 
         if !hasMixedPort {
-            lines.insert("mixed-port: \(Self.defaultMixedPort)", at: 0)
+            lines.insert("mixed-port: \(mixedPort)", at: 0)
         }
         if !hasExtUnix {
             lines.insert("external-controller-unix: \(Self.socketPath)", at: 0)

@@ -48,11 +48,13 @@ enum DualChannelConfigGenerator {
         fromSourceProfilePath sourcePath: String,
         socketPath: String,
         customRules: [CustomRuleItem] = [],
-        policy: RulePolicySettings = RulePolicySettings()
+        policy: RulePolicySettings = RulePolicySettings(),
+        enableTun: Bool = true
     ) async throws -> String {
         let activeRuleLines = customRules.filter(\.enabled).map(\.mihomoRuleString)
         let customRulesJSON = (try? String(data: JSONEncoder().encode(activeRuleLines), encoding: .utf8)) ?? "[]"
         let policyJSON = (try? String(data: JSONEncoder().encode(policy), encoding: .utf8)) ?? "{}"
+        let enableTunArg = enableTun ? "true" : "false"
 
         let rubyScript = #"""
 require 'yaml'
@@ -62,6 +64,7 @@ src = ARGV[0]
 sock = ARGV[1]
 custom_rules = JSON.parse(ARGV[2] || "[]")
 policy = JSON.parse(ARGV[3] || "{}")
+enable_tun = (ARGV[4] != "false")
 cfg = YAML.load_file(src) || {}
 
 block_quic = policy.key?("blockQUIC") ? policy["blockQUIC"] : true
@@ -102,11 +105,11 @@ cfg["external-controller"] = ""
 cfg["external-controller-unix"] = sock
 cfg["profile"] = { "store-selected" => true }
 
-# 3. Root TUN lockdown (macOS)
+# 3. Root TUN lockdown (macOS; disabled in unprivileged standalone mode)
 cfg["tun"] = {
-  "enable" => true,
+  "enable" => enable_tun,
   "stack" => "mixed",
-  "auto-route" => true,
+  "auto-route" => enable_tun,
   "strict-route" => strict_route,
   "auto-detect-interface" => true,
   "dns-hijack" => ["any:53", "tcp://any:53"],
@@ -376,7 +379,7 @@ puts YAML.dump(cfg)
 
         let result = try await ProcessRunner.run(
             executable: "/usr/bin/ruby",
-            arguments: ["-e", rubyScript, sourcePath, socketPath, customRulesJSON, policyJSON]
+            arguments: ["-e", rubyScript, sourcePath, socketPath, customRulesJSON, policyJSON, enableTunArg]
         )
 
         guard result.status == 0, !result.stdout.isEmpty else {

@@ -158,12 +158,13 @@ struct MihomoConnectionsSnapshot: Codable, Sendable, Equatable {
 }
 
 struct MihomoRuleItem: Codable, Sendable, Identifiable, Equatable {
+    let index: Int?
     let type: String
     let payload: String
     let proxy: String
     let size: Int?
 
-    var id: String { "\(type)|\(payload)|\(proxy)" }
+    var id: String { "\(index ?? -1)|\(type)|\(payload)|\(proxy)" }
 }
 
 struct MihomoRulesResponse: Codable, Sendable {

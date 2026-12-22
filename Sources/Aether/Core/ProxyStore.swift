@@ -116,6 +116,7 @@ final class ProxyStore {
     private var toastTask: Task<Void, Never>?
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var didShutdown = false
 
     private let maxHistoryPoints = 36
     private let maxLogEntries = 400
@@ -207,11 +208,20 @@ final class ProxyStore {
     }
 
     func shutdown() {
+        guard !didShutdown else { return }
+        didShutdown = true
         updater.stop()
         stopLiveStreams()
         stopLogStream()
-        if let s = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(s) }
-        if let w = wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(w) }
+        probeSession.invalidateAndCancel()
+        if let s = sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(s)
+            sleepObserver = nil
+        }
+        if let w = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(w)
+            wakeObserver = nil
+        }
         if standaloneManager.isRunning {
             standaloneManager.stop(restoreSystemProxy: true)
         }
@@ -247,8 +257,11 @@ final class ProxyStore {
 
     func connectCustomHTTP(host: String, port: Int, secret: String?) async {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanHost.isEmpty, (1...65535).contains(port) else {
-            showToast("无效的主机或端口", isError: true)
+        let allowedHostChars = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-:[]")
+        guard !cleanHost.isEmpty,
+              cleanHost.unicodeScalars.allSatisfy({ allowedHostChars.contains($0) }),
+              (1...65535).contains(port) else {
+            showToast("无效的主机名或端口（1–65535）", isError: true)
             return
         }
         let endpoint = ControllerEndpoint.http(
@@ -338,6 +351,8 @@ final class ProxyStore {
             }
             if await attach(to: .unixSocket(StandaloneEngineManager.socketPath), silent: false) {
                 engineMode = .standalone
+                committedCustomRules = customRules
+                committedRulePolicy = rulePolicy
                 showToast("独立内核已启动（系统代理：\(standaloneSystemProxy ? "开" : "关")）")
                 await checkExitPurity(includeMatrix: true)
             }
@@ -523,9 +538,53 @@ final class ProxyStore {
 
     // MARK: - Custom AI Rules & Visual Policy Management
 
+    /// Sanitizes and validates user-entered custom rule values so invalid characters never break Mihomo YAML.
+    private static func sanitizeRuleValue(_ raw: String, type: CustomRuleMatchType) -> String? {
+        var value = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: ",", with: "")
+        guard !value.isEmpty else { return nil }
+
+        switch type {
+        case .domain, .domainSuffix:
+            if value.contains("://"), let url = URL(string: value), let host = url.host, !host.isEmpty {
+                value = host
+            } else if let slash = value.firstIndex(of: "/") {
+                value = String(value[..<slash])
+            }
+            if value.hasPrefix("*.") { value = String(value.dropFirst(2)) }
+            if value.hasPrefix(".") { value = String(value.dropFirst()) }
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !value.isEmpty, !value.contains(" ") else { return nil }
+            return value
+
+        case .ipCIDR:
+            if !value.contains("/") {
+                // Auto-complete bare IPv4 address as /32
+                let parts = value.split(separator: ".")
+                if parts.count == 4, parts.allSatisfy({ if let n = Int($0) { return (0...255).contains(n) } else { return false } }) {
+                    return "\(value)/32"
+                }
+                return nil
+            }
+            let comps = value.split(separator: "/", maxSplits: 1)
+            guard comps.count == 2, let prefix = Int(comps[1]), (0...128).contains(prefix), !comps[0].contains(" ") else {
+                return nil
+            }
+            return value
+
+        case .domainKeyword, .processName:
+            return value
+        }
+    }
+
     func addCustomRule(matchType: CustomRuleMatchType, value: String, target: CustomRuleTarget, applyImmediately: Bool = false) async {
-        let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return }
+        guard let cleaned = Self.sanitizeRuleValue(value, type: matchType) else {
+            showToast(matchType == .ipCIDR ? "IP 网段格式无效（例如 192.168.1.0/24）" : "规则内容格式无效，请检查输入", isError: true)
+            return
+        }
 
         if let idx = customRules.firstIndex(where: { $0.matchType == matchType && $0.value.caseInsensitiveCompare(cleaned) == .orderedSame }) {
             customRules[idx].target = target
@@ -1029,6 +1088,8 @@ final class ProxyStore {
 
             await attach(to: .unixSocket(DaemonManager.daemonSocketPath))
             engineMode = .standalone
+            committedCustomRules = customRules
+            committedRulePolicy = rulePolicy
             daemonFeedback = "独立 TUN 已启动"
             showToast("独立 TUN 服务已启动")
             await checkExitPurity(includeMatrix: true)
@@ -1042,6 +1103,7 @@ final class ProxyStore {
     /// Hot-applies the Dual-Channel config (with custom rules) to the currently connected core,
     /// AND persists it to disk so reboots keep the updated subscription & rules.
     func applyDualChannelHotReload() async {
+        guard !isDaemonBusy else { return }
         guard let client else { return }
         guard let sourcePath = locateSourceSubscriptionPath() else {
             daemonFeedback = "未找到源订阅文件"
@@ -1055,11 +1117,13 @@ final class ProxyStore {
         do {
             let sock: String
             if case .unixSocket(let s) = client.endpoint { sock = s } else { sock = DaemonManager.daemonSocketPath }
+            let shouldEnableTun = !isUsingStandaloneEngine
             let yaml = try await DualChannelConfigGenerator.generateConfigYAML(
                 fromSourceProfilePath: sourcePath,
                 socketPath: sock,
                 customRules: customRules,
-                policy: rulePolicy
+                policy: rulePolicy,
+                enableTun: shouldEnableTun
             )
             try await client.reloadConfig(yamlPayload: yaml)
 

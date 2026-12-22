@@ -62,7 +62,7 @@ struct OverviewTabView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     BreathingOrb(
-                        isActive: store.isConnected,
+                        isActive: store.isConnected && store.isMainWindowVisible,
                         color: store.hasPurityAlert ? AetherTheme.coral : AetherTheme.emerald,
                         size: 8
                     )
@@ -199,7 +199,7 @@ struct OverviewTabView: View {
         AetherCard(padding: 16, cornerRadius: 18, accentTint: AetherTheme.sky) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    BreathingOrb(isActive: store.isConnected, color: AetherTheme.sky, size: 8)
+                    BreathingOrb(isActive: store.isConnected && store.isMainWindowVisible, color: AetherTheme.sky, size: 8)
                     Text("日常海外")
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()

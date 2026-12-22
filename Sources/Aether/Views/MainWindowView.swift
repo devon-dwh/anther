@@ -5,7 +5,7 @@ struct MainWindowView: View {
     @Environment(\.openWindow) private var openWindow
     let windowCoordinator: MainWindowCoordinator
     @State private var selectedTab: SidebarTab = .overview
-    @State private var showReleaseNotesSheet = false
+    @State private var releaseNotesItem: AppReleaseInfo?
     @Namespace private var navNS
 
     var body: some View {
@@ -46,19 +46,17 @@ struct MainWindowView: View {
         .onChange(of: selectedTab) { _, newTab in
             store.activeTab = newTab
         }
-        .sheet(isPresented: $showReleaseNotesSheet) {
-            if let release = store.updater.readyRelease ?? store.updater.availableRelease {
-                ReleaseNotesModal(release: release, isReady: store.updater.readyRelease != nil) {
-                    showReleaseNotesSheet = false
-                    if store.updater.readyRelease != nil {
-                        store.updater.applyStagedUpdateAndRestart()
-                    } else {
-                        store.updater.downloadAndStage(release, silent: false)
-                    }
-                } onSkip: {
-                    showReleaseNotesSheet = false
-                    store.updater.skipVersion(release.version)
+        .sheet(item: $releaseNotesItem) { release in
+            ReleaseNotesModal(release: release, isReady: store.updater.readyRelease?.version == release.version) {
+                releaseNotesItem = nil
+                if store.updater.readyRelease?.version == release.version {
+                    store.updater.applyStagedUpdateAndRestart()
+                } else {
+                    store.updater.downloadAndStage(release, silent: false)
                 }
+            } onSkip: {
+                releaseNotesItem = nil
+                store.updater.skipVersion(release.version)
             }
         }
     }
@@ -76,7 +74,7 @@ struct MainWindowView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                     Spacer()
                     Button {
-                        showReleaseNotesSheet = true
+                        releaseNotesItem = release
                     } label: {
                         Image(systemName: "doc.text")
                             .font(.system(size: 10))
@@ -114,7 +112,7 @@ struct MainWindowView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                     Spacer()
                     Button {
-                        showReleaseNotesSheet = true
+                        releaseNotesItem = release
                     } label: {
                         Image(systemName: "doc.text")
                             .font(.system(size: 10))
@@ -288,7 +286,7 @@ struct MainWindowView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     BreathingOrb(
-                        isActive: store.isConnected,
+                        isActive: store.isConnected && store.isMainWindowVisible,
                         color: store.hasPurityAlert ? AetherTheme.amber : AetherTheme.emerald,
                         size: 7
                     )

@@ -473,8 +473,21 @@ struct RulesTabView: View {
                             .font(.system(size: 12, design: .monospaced))
                             .frame(width: 84)
                             .onChange(of: portText) { _, val in
-                                if let p = Int(val), (1024...65535).contains(p), p != store.rulePolicy.mixedPort {
+                                let digits = val.filter(\.isNumber)
+                                if digits != val {
+                                    portText = digits
+                                    return
+                                }
+                                if let p = Int(digits), (1024...65535).contains(p), p != store.rulePolicy.mixedPort {
                                     store.updateRulePolicy { $0.mixedPort = p }
+                                }
+                            }
+                            .onSubmit {
+                                if let p = Int(portText), (1024...65535).contains(p) {
+                                    store.updateRulePolicy { $0.mixedPort = p }
+                                } else {
+                                    portText = "\(store.rulePolicy.mixedPort)"
+                                    store.showToast("端口范围需在 1024–65535 之间", isError: true)
                                 }
                             }
                     }

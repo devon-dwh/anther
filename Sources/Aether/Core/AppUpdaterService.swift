@@ -3,7 +3,8 @@ import CryptoKit
 import Foundation
 import Observation
 
-struct AppReleaseInfo: Equatable, Sendable {
+struct AppReleaseInfo: Equatable, Identifiable, Sendable {
+    var id: String { tagName }
     let tagName: String
     let version: String
     let htmlURL: URL
@@ -76,7 +77,7 @@ final class AppUpdaterService {
     @ObservationIgnored private var stagedUpdate: StagedUpdateInfo?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.3"
     }
 
     var expectedBundleID: String {
@@ -619,10 +620,17 @@ final class AppUpdaterService {
     }
 
     nonisolated private static func fetchExpectedSHA256(from url: URL) async throws -> String {
+        let redirectGuard = TrustedRedirectDelegate()
+        let session = URLSession(configuration: .ephemeral, delegate: redirectGuard, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
         var req = URLRequest(url: url)
         req.timeoutInterval = 10
         req.setValue("Aether-Updater", forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw UpdaterError.checksumMismatch
+        }
         let text = String(data: data, encoding: .utf8) ?? ""
         let token = text
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -709,6 +717,9 @@ final class AppUpdaterService {
         if s.hasPrefix("v") || s.hasPrefix("V") {
             s.removeFirst()
         }
+        if let dash = s.firstIndex(of: "-") {
+            s = String(s[..<dash])
+        }
         return s
     }
 
@@ -724,6 +735,23 @@ final class AppUpdaterService {
             }
         }
         return false
+    }
+}
+
+private final class TrustedRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let targetURL = request.url, AppUpdaterService.isTrustedGitHubReleaseURL(targetURL) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+            task.cancel()
+        }
     }
 }
 
