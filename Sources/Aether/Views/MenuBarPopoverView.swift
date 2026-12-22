@@ -57,10 +57,14 @@ struct MenuBarPopoverView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Aether")
                     .font(.system(size: 14.5, weight: .bold, design: .rounded))
-                Text(store.purityReport.map { "\($0.ip) · \($0.countryCode)" } ?? store.activeExitNodeName)
+                Text(store.purityReport.map { "\(store.formattedIP($0.ip)) · \($0.countryCode)" } ?? store.activeExitNodeName)
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(store.hasPurityAlert ? AetherTheme.coral : .secondary)
                     .lineLimit(1)
+                    .onTapGesture {
+                        store.toggleMaskIPAddresses()
+                    }
+                    .help("单击切换 IP 打码显示")
             }
 
             Spacer()

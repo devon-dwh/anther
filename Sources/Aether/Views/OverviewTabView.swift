@@ -48,6 +48,18 @@ struct OverviewTabView: View {
 
             Spacer()
 
+            Button {
+                store.toggleMaskIPAddresses()
+            } label: {
+                Image(systemName: store.maskIPAddresses ? "eye.slash" : "eye")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(store.maskIPAddresses ? AetherTheme.emerald : .secondary)
+                    .frame(width: 30, height: 30)
+                    .aetherGlassControl(in: Circle(), tint: store.maskIPAddresses ? AetherTheme.emerald : nil, interactive: true)
+            }
+            .buttonStyle(.plain)
+            .help(store.maskIPAddresses ? "显示完整 IP (⌘⇧H)" : "开启 IP 打码保护 (⌘⇧H)")
+
             ModeSegmentedControl(selected: store.proxyMode) { mode in
                 Task { await store.setProxyMode(mode) }
             }
@@ -76,7 +88,7 @@ struct OverviewTabView: View {
                     if let report = store.purityReport {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text(report.ip)
+                                Text(store.formattedIP(report.ip))
                                     .font(.system(size: 18, weight: .bold, design: .monospaced))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
@@ -180,7 +192,7 @@ struct OverviewTabView: View {
                         Image(systemName: report.isIPConsistent ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(report.isIPConsistent ? AetherTheme.emerald : AetherTheme.coral)
-                        Text(report.isIPConsistent ? "出口一致 · \(report.claudeColo ?? "OK")" : "出口不一致 (\(claudeIP))")
+                        Text(report.isIPConsistent ? "出口一致 · \(report.claudeColo ?? "OK")" : "出口不一致 (\(store.formattedIP(claudeIP)))")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(report.isIPConsistent ? .secondary : AetherTheme.coral)
                     }
@@ -209,7 +221,7 @@ struct OverviewTabView: View {
                 if let dailyGroup = store.dailyChannelGroupNode {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(store.purityReport?.dailyIP ?? store.dailyChannelLeafName)
+                            Text(store.purityReport?.dailyIP.map { store.formattedIP($0) } ?? store.dailyChannelLeafName)
                                 .font(.system(size: 18, weight: .bold, design: .monospaced))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)

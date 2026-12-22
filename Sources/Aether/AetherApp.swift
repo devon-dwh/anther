@@ -147,6 +147,11 @@ struct AetherApp: App {
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
 
+                Button(store.maskIPAddresses ? "显示完整 IP 地址" : "开启 IP 打码保护") {
+                    store.toggleMaskIPAddresses()
+                }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("复制终端代理命令") {

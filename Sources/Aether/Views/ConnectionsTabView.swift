@@ -66,6 +66,7 @@ struct ConnectionsTabView: View {
                     ForEach(filtered) { conn in
                         ConnectionRowView(
                             conn: conn,
+                            maskIP: store.maskIPAddresses,
                             onClose: {
                                 Task { await store.closeConnection(id: conn.id) }
                             },
@@ -90,6 +91,7 @@ struct ConnectionsTabView: View {
 
 private struct ConnectionRowView: View {
     let conn: MihomoConnection
+    let maskIP: Bool
     let onClose: () -> Void
     let onAddRule: (CustomRuleMatchType, String, CustomRuleTarget) -> Void
     let onCopyHost: (String) -> Void
@@ -108,7 +110,7 @@ private struct ConnectionRowView: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(conn.metadata.displayHost)
+                    Text(maskIP ? IPMasker.maskIfIP(conn.metadata.displayHost) : conn.metadata.displayHost)
                         .font(.system(size: 12.5, weight: .medium, design: .monospaced))
                         .lineLimit(1)
                     if let port = conn.metadata.destinationPort {

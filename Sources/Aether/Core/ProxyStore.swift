@@ -48,6 +48,9 @@ final class ProxyStore {
     var ipDriftGuardEnabled: Bool = true {
         didSet { UserDefaults.standard.set(ipDriftGuardEnabled, forKey: ipDriftGuardKey) }
     }
+    var maskIPAddresses: Bool = false {
+        didSet { UserDefaults.standard.set(maskIPAddresses, forKey: maskIPKey) }
+    }
     var lastVerifiedAIExitIP: String?
 
     // MARK: - Custom AI Rules & Visual Policy
@@ -126,6 +129,7 @@ final class ProxyStore {
     private let defaultRulesSeededKey = "aether.defaultRulesSeeded.v1"
     private let rulePolicyKey = "aether.rulePolicy.v1"
     private let ipDriftGuardKey = "aether.ipDriftGuard.v1"
+    private let maskIPKey = "aether.maskIPAddresses.v1"
     private let lastAIExitIPKey = "aether.lastAIExitIP.v1"
 
     init() {
@@ -135,6 +139,7 @@ final class ProxyStore {
         if UserDefaults.standard.object(forKey: ipDriftGuardKey) != nil {
             self.ipDriftGuardEnabled = UserDefaults.standard.bool(forKey: ipDriftGuardKey)
         }
+        self.maskIPAddresses = UserDefaults.standard.bool(forKey: maskIPKey)
         self.lastVerifiedAIExitIP = UserDefaults.standard.string(forKey: lastAIExitIPKey)
 
         loadSubscriptions()
@@ -886,6 +891,21 @@ final class ProxyStore {
         self.aiMatrixResults = results
     }
 
+    func formattedIP(_ ip: String) -> String {
+        maskIPAddresses ? IPMasker.mask(ip) : ip
+    }
+
+    func formattedHost(_ host: String) -> String {
+        maskIPAddresses ? IPMasker.maskIfIP(host) : host
+    }
+
+    func toggleMaskIPAddresses() {
+        withAnimation(AetherTheme.springSnappy) {
+            maskIPAddresses.toggle()
+        }
+        showToast(maskIPAddresses ? "已开启 IP 打码保护" : "已显示完整 IP 地址")
+    }
+
     private func evaluateIPDrift(report: ExitPurityReport) {
         let currentIP = report.claudeIP ?? report.ip
         defer {
@@ -896,11 +916,11 @@ final class ProxyStore {
         guard ipDriftGuardEnabled else { return }
 
         if !report.isIPConsistent {
-            let msg = "AI 出口 IP 不一致：IPPure(\(report.ip)) ≠ Claude(\(report.claudeIP ?? "?"))"
+            let msg = "AI 出口 IP 不一致：IPPure(\(formattedIP(report.ip))) ≠ Claude(\(formattedIP(report.claudeIP ?? "?")))"
             showToast(msg, isError: true)
             postLocalNotification(title: "Aether 出口一致性告警", body: msg)
         } else if let prev = lastVerifiedAIExitIP, !prev.isEmpty, prev != currentIP {
-            let msg = "AI 出口 IP 已变化：\(prev) → \(currentIP)"
+            let msg = "AI 出口 IP 已变化：\(formattedIP(prev)) → \(formattedIP(currentIP))"
             showToast(msg, isError: true)
             postLocalNotification(title: "Aether AI 出口飘移提醒", body: msg)
         }

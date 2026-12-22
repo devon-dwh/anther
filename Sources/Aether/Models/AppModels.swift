@@ -270,3 +270,42 @@ struct ByteFormatter {
         }
     }
 }
+
+enum IPMasker {
+    /// Masks an IPv4 (`206.163.4.179` -> `206.•••.•••.179`) or IPv6 address while preserving readability.
+    static func mask(_ ip: String) -> String {
+        let trimmed = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+
+        let ipv4Parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        if ipv4Parts.count == 4, ipv4Parts.allSatisfy({ if let n = Int($0) { return (0...255).contains(n) } else { return false } }) {
+            return "\(ipv4Parts[0]).•••.•••.\(ipv4Parts[3])"
+        }
+
+        if trimmed.contains(":") {
+            let parts = trimmed.split(separator: ":")
+            if let first = parts.first, let last = parts.last, parts.count >= 2 {
+                return "\(first):••••:••••:\(last)"
+            }
+            return "••••:••••"
+        }
+
+        return trimmed
+    }
+
+    /// Masks only if the string is an IP address; leaves domain names and node labels intact.
+    static func maskIfIP(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ipv4Parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        if ipv4Parts.count == 4, ipv4Parts.allSatisfy({ if let n = Int($0) { return (0...255).contains(n) } else { return false } }) {
+            return mask(trimmed)
+        }
+        if trimmed.contains(":") {
+            let allowed = CharacterSet(charactersIn: "0123456789abcdefABCDEF:")
+            if trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) {
+                return mask(trimmed)
+            }
+        }
+        return value
+    }
+}
