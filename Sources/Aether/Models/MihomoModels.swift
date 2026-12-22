@@ -157,6 +157,19 @@ struct MihomoConnectionsSnapshot: Codable, Sendable, Equatable {
     let connections: [MihomoConnection]?
 }
 
+struct MihomoRuleItem: Codable, Sendable, Identifiable, Equatable {
+    let type: String
+    let payload: String
+    let proxy: String
+    let size: Int?
+
+    var id: String { "\(type)|\(payload)|\(proxy)" }
+}
+
+struct MihomoRulesResponse: Codable, Sendable {
+    let rules: [MihomoRuleItem]
+}
+
 // MARK: - Exit IP Purity Info
 
 struct IPPureResponse: Codable, Sendable, Equatable {

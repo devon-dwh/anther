@@ -346,30 +346,32 @@ struct OverviewTabView: View {
                     Text("防护状态")
                         .font(.system(size: 13.5, weight: .semibold))
                     Spacer()
-                    HStack(spacing: 5) {
-                        Button {
-                            store.copyShellProxyCommand()
-                        } label: {
-                            Image(systemName: "terminal")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22, height: 22)
-                                .background(Circle().fill(AetherTheme.cardFill))
-                        }
-                        .buttonStyle(.plain)
-                        .help("复制终端代理命令 (⌘⇧C)")
+                    AetherGlassContainer(spacing: 5) {
+                        HStack(spacing: 5) {
+                            Button {
+                                store.copyShellProxyCommand()
+                            } label: {
+                                Image(systemName: "terminal")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 24, height: 24)
+                                    .aetherGlassControl(in: Circle(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .help("复制终端代理命令 (⌘⇧C)")
 
-                        Button {
-                            Task { await store.flushFakeIPCache() }
-                        } label: {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22, height: 22)
-                                .background(Circle().fill(AetherTheme.cardFill))
+                            Button {
+                                Task { await store.flushFakeIPCache() }
+                            } label: {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 24, height: 24)
+                                    .aetherGlassControl(in: Circle(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .help("清空 Fake-IP / DNS 缓存 (⌘⇧F)")
                         }
-                        .buttonStyle(.plain)
-                        .help("清空 Fake-IP / DNS 缓存 (⌘⇧F)")
                     }
                 }
 

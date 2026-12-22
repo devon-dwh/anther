@@ -18,34 +18,39 @@ struct ConnectionsTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
+            AetherGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        TextField("过滤域名、进程、规则或链路…（右键可快速加规则）", text: $filterText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .aetherGlassControl(in: Capsule(), interactive: false)
+
+                    Text("\(filtered.count) 条")
+                        .font(.system(size: 11.5, design: .monospaced))
                         .foregroundStyle(.secondary)
-                    TextField("过滤域名、进程、规则或链路…（右键可快速加规则）", text: $filterText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(AetherTheme.cardFill)
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(AetherTheme.hairline, lineWidth: 0.6))
-                )
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .aetherGlassControl(in: Capsule(), interactive: false)
 
-                Text("\(filtered.count) 条")
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-
-                Button(role: .destructive) {
-                    Task { await store.closeAllConnections() }
-                } label: {
-                    Label("断开全部", systemImage: "xmark.circle")
-                        .font(.system(size: 12, weight: .medium))
+                    Button(role: .destructive) {
+                        Task { await store.closeAllConnections() }
+                    } label: {
+                        Label("断开全部", systemImage: "xmark.circle")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(AetherTheme.coral)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .aetherGlassControl(in: Capsule(), tint: AetherTheme.coral, interactive: true)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.bordered)
             }
             .padding(.leading, 8)
             .padding(.trailing, 20)

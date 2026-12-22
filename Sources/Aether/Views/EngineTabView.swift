@@ -8,16 +8,11 @@ struct EngineTabView: View {
     @State private var addError: String?
     @State private var showPrivacySheet = false
 
-    // Custom HTTP attach popover / inline state
+    // Custom HTTP attach inline state
     @State private var showCustomHTTP = false
     @State private var customHost = "127.0.0.1"
     @State private var customPort = "9090"
     @State private var customSecret = ""
-
-    // Custom AI rule input
-    @State private var ruleMatchType: CustomRuleMatchType = .domainSuffix
-    @State private var ruleValue = ""
-    @State private var ruleTarget: CustomRuleTarget = .ai
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -36,16 +31,15 @@ struct EngineTabView: View {
                                 .font(.system(size: 11.5, weight: .medium))
                         }
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(AetherTheme.cardFill))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .aetherGlassControl(in: Capsule(), interactive: true)
                     }
                     .buttonStyle(.plain)
                 }
 
                 independentTunDaemonCard
                 subscriptionManagementCard
-                customRulesCard
                 preferencesCard
                 appUpdateCard
             }
@@ -379,106 +373,6 @@ struct EngineTabView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-        }
-    }
-
-    // MARK: - Custom AI Routing Rules Card
-
-    private var customRulesCard: some View {
-        AetherCard(padding: 16, cornerRadius: 18) {
-            VStack(alignment: .leading, spacing: 11) {
-                HStack {
-                    Text("自定义分流规则")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("\(store.customRules.count)")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(AetherTheme.cardFill))
-                    Spacer()
-                    Text("高优先级生效 · 支持连接页右键快速添加")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                }
-
-                HStack(spacing: 8) {
-                    Picker("", selection: $ruleMatchType) {
-                        ForEach(CustomRuleMatchType.allCases) { t in
-                            Text(t.label).tag(t)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 78)
-
-                    TextField(ruleMatchType == .domainSuffix ? "例如 api.example.com" : "例如 Cursor", text: $ruleValue)
-                        .textFieldStyle(.roundedBorder)
-
-                    Picker("", selection: $ruleTarget) {
-                        ForEach(CustomRuleTarget.allCases) { target in
-                            Text(target.label).tag(target)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 106)
-
-                    Button("添加并应用") {
-                        let v = ruleValue
-                        ruleValue = ""
-                        Task {
-                            await store.addCustomRule(matchType: ruleMatchType, value: v, target: ruleTarget, applyImmediately: true)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AetherTheme.emerald)
-                    .disabled(ruleValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isDaemonBusy)
-                }
-
-                if !store.customRules.isEmpty {
-                    VStack(spacing: 6) {
-                        ForEach(store.customRules) { rule in
-                            HStack(spacing: 8) {
-                                Text(rule.matchType.label)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(RoundedRectangle(cornerRadius: 4).fill(AetherTheme.cardFill))
-                                Text(rule.value)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(rule.target.label)
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(ruleBadgeColor(rule.target))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(ruleBadgeColor(rule.target).opacity(0.14)))
-                                Button {
-                                    Task { await store.removeCustomRule(id: rule.id, applyImmediately: true) }
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(AetherTheme.cardFill))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func ruleBadgeColor(_ target: CustomRuleTarget) -> Color {
-        switch target {
-        case .ai: return AetherTheme.emerald
-        case .daily: return AetherTheme.sky
-        case .direct: return .secondary
-        case .reject: return AetherTheme.coral
         }
     }
 

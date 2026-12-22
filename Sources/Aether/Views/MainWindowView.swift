@@ -248,6 +248,10 @@ struct MainWindowView: View {
                                         .padding(.horizontal, 6.5)
                                         .padding(.vertical, 1.5)
                                         .background(Capsule().fill(AetherTheme.cardFill))
+                                } else if tab == .rules && store.hasPendingRuleChanges {
+                                    Circle()
+                                        .fill(AetherTheme.amber)
+                                        .frame(width: 6.5, height: 6.5)
                                 } else if tab == .logs && selectedTab == .logs && !store.isLogsPaused {
                                     Circle()
                                         .fill(AetherTheme.emerald)
@@ -331,6 +335,9 @@ struct MainWindowView: View {
                 .transition(.opacity)
         case .connections:
             ConnectionsTabView()
+                .transition(.opacity)
+        case .rules:
+            RulesTabView()
                 .transition(.opacity)
         case .logs:
             LogsTabView()

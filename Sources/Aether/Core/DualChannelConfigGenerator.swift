@@ -4,22 +4,55 @@ import Foundation
 /// - Channel 1 (`反重力·AI`): Locked to US Residential / AI nodes for Antigravity + AI Web/CLI + Google OAuth
 /// - Channel 2 (`日常海外`): Fast direct overseas nodes (default) or switchable to Residential for general browsing
 /// - Domestic (`DIRECT`): China domains, China IPs (no-resolve), LAN & loopback
-/// Works out-of-the-box for both XiaoYu dual-channel subscriptions and generic Clash/Mihomo subscriptions.
+/// Works out-of-the-box for both dual-channel residential subscriptions and generic Clash/Mihomo subscriptions.
 enum DualChannelConfigGenerator {
     static let aiChannelGroup = "反重力·AI"
     static let aiAutoGroup = "渠道1择优"
     static let dailyChannelGroup = "日常海外"
     static let dailyFastGroup = "高速直连"
 
+    static let builtInAIProcesses: [String] = [
+        "Antigravity", "Antigravity Helper", "language_server", "agy",
+        "claude", "Claude",
+        "codex", "Codex", "Codex (Aperitif)", "ChatGPT", "node_repl",
+        "Cursor", "Cursor Helper", "Windsurf", "Warp",
+        "Gemini", "opencode", "magpie", "magpie-bun"
+    ]
+
+    static let builtInAIDomains: [String] = [
+        "daily-cloudcode-pa.googleapis.com",
+        "jetski-webchannel.googleapis.com",
+        "aicode.googleapis.com",
+        "cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "gemini.google.com",
+        "aistudio.google.com",
+        "notebooklm.google.com",
+        "deepmind.com",
+        "accounts.google.com",
+        "oauthaccountmanager.googleapis.com",
+        "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com",
+        "statsigapi.net", "statsig.com", "featuregates.org",
+        "intercom.io", "intercomcdn.com",
+        "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+        "sora.com", "auth0.com", "arkoselabs.com", "funcaptcha.com", "livekit.cloud",
+        "stripe.com", "stripe.network", "hcaptcha.com", "challenges.cloudflare.com", "ippure.com",
+        "cursor.sh", "cursor.com", "codeium.com", "windsurf.com",
+        "githubcopilot.com", "grazie.ai", "jetbrains.ai",
+        "x.ai", "grok.com", "perplexity.ai", "openrouter.ai", "huggingface.co", "hf.co"
+    ]
+
     /// Generates a full validated YAML config string off the main thread using macOS built-in Ruby YAML/JSON parser
     /// via deadlock-free `ProcessRunner` (safe for arbitrarily large subscriptions > 64KB).
     static func generateConfigYAML(
         fromSourceProfilePath sourcePath: String,
         socketPath: String,
-        customRules: [CustomRuleItem] = []
+        customRules: [CustomRuleItem] = [],
+        policy: RulePolicySettings = RulePolicySettings()
     ) async throws -> String {
-        let customRuleLines = customRules.map(\.mihomoRuleString)
-        let customRulesJSON = (try? String(data: JSONEncoder().encode(customRuleLines), encoding: .utf8)) ?? "[]"
+        let activeRuleLines = customRules.filter(\.enabled).map(\.mihomoRuleString)
+        let customRulesJSON = (try? String(data: JSONEncoder().encode(activeRuleLines), encoding: .utf8)) ?? "[]"
+        let policyJSON = (try? String(data: JSONEncoder().encode(policy), encoding: .utf8)) ?? "{}"
 
         let rubyScript = #"""
 require 'yaml'
@@ -28,7 +61,17 @@ require 'json'
 src = ARGV[0]
 sock = ARGV[1]
 custom_rules = JSON.parse(ARGV[2] || "[]")
+policy = JSON.parse(ARGV[3] || "{}")
 cfg = YAML.load_file(src) || {}
+
+block_quic = policy.key?("blockQUIC") ? policy["blockQUIC"] : true
+block_doh = policy.key?("blockDoH") ? policy["blockDoH"] : true
+block_ipv6 = policy.key?("blockIPv6") ? policy["blockIPv6"] : true
+sniffer_enabled = policy.key?("snifferEnabled") ? policy["snifferEnabled"] : true
+strict_route = policy.key?("strictRoute") ? policy["strictRoute"] : true
+allow_lan = policy.key?("allowLan") ? policy["allowLan"] : false
+mixed_port = (policy["mixedPort"] || 7890).to_i
+mixed_port = 7890 if mixed_port < 1024 || mixed_port > 65535
 
 ai_group = "反重力·AI"
 ai_auto = "渠道1择优"
@@ -48,10 +91,10 @@ end
 
 # 2. Core global settings
 cfg["mode"] = "rule"
-cfg["mixed-port"] = 7890
-cfg["allow-lan"] = false
+cfg["mixed-port"] = mixed_port
+cfg["allow-lan"] = allow_lan
 cfg["log-level"] = "info"
-cfg["ipv6"] = false
+cfg["ipv6"] = !block_ipv6
 cfg["unified-delay"] = true
 cfg["tcp-concurrent"] = true
 cfg["find-process-mode"] = "strict"
@@ -64,7 +107,7 @@ cfg["tun"] = {
   "enable" => true,
   "stack" => "mixed",
   "auto-route" => true,
-  "strict-route" => true,
+  "strict-route" => strict_route,
   "auto-detect-interface" => true,
   "dns-hijack" => ["any:53", "tcp://any:53"],
   "mtu" => 1500
@@ -72,7 +115,7 @@ cfg["tun"] = {
 
 # 4. Sniffer
 cfg["sniffer"] = {
-  "enable" => true,
+  "enable" => sniffer_enabled,
   "force-dns-mapping" => true,
   "parse-pure-ip" => true,
   "override-destination" => true,
@@ -93,7 +136,6 @@ provider_names = providers.keys
 
 ch1_nodes = all_proxy_names.select { |n| n.include?("美国家宽【渠道1】") }
 if ch1_nodes.empty?
-  # Generic residential / US AI node heuristics
   ch1_nodes = all_proxy_names.select { |n| n =~ /家宽|住宅|ISP|Static|静态|美国|US|🇺🇸/i }
 end
 if ch1_nodes.empty? && !all_proxy_names.empty?
@@ -184,7 +226,7 @@ cfg["proxy-groups"] = [
 # 6. Zero-leak Dual-Channel DNS
 cfg["dns"] = {
   "enable" => true,
-  "ipv6" => false,
+  "ipv6" => !block_ipv6,
   "prefer-h3" => false,
   "use-hosts" => true,
   "use-system-hosts" => false,
@@ -272,11 +314,7 @@ cfg["rule-providers"] = {
   }
 }
 
-# 8. Dual-Channel Rules:
-# - User custom rules (highest priority after LAN/private)
-# - Antigravity + AI Web/CLI + Google OAuth -> 反重力·AI
-# - General Overseas -> 日常海外
-# - China / LAN -> DIRECT
+# 8. Dual-Channel Rules
 ai_processes = [
   "Antigravity", "Antigravity Helper", "language_server", "agy",
   "claude", "Claude",
@@ -286,7 +324,6 @@ ai_processes = [
 ]
 
 ai_domains = [
-  # Antigravity & Google AI / OAuth
   "daily-cloudcode-pa.googleapis.com",
   "jetski-webchannel.googleapis.com",
   "aicode.googleapis.com",
@@ -298,16 +335,12 @@ ai_domains = [
   "deepmind.com",
   "accounts.google.com",
   "oauthaccountmanager.googleapis.com",
-  # Anthropic / Claude
   "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com",
   "statsigapi.net", "statsig.com", "featuregates.org",
   "intercom.io", "intercomcdn.com",
-  # OpenAI / ChatGPT
   "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
   "sora.com", "auth0.com", "arkoselabs.com", "funcaptcha.com", "livekit.cloud",
-  # Payment & Risk Verification + Purity Self-Check (always verify AI channel IP)
   "stripe.com", "stripe.network", "hcaptcha.com", "challenges.cloudflare.com", "ippure.com",
-  # Other AI IDEs & Platforms
   "cursor.sh", "cursor.com", "codeium.com", "windsurf.com",
   "githubcopilot.com", "grazie.ai", "jetbrains.ai",
   "x.ai", "grok.com", "perplexity.ai", "openrouter.ai", "huggingface.co", "hf.co"
@@ -315,11 +348,15 @@ ai_domains = [
 
 rules = [
   "RULE-SET,private-domain,DIRECT",
-  "RULE-SET,private-ip,DIRECT,no-resolve",
-  "DOMAIN,chrome.cloudflare-dns.com,REJECT",
-  "DOMAIN,dns.nextdns.io,REJECT",
-  "AND,((NETWORK,udp),(DST-PORT,443),(NOT,((RULE-SET,china-domain)))),REJECT"
+  "RULE-SET,private-ip,DIRECT,no-resolve"
 ]
+if block_doh
+  rules << "DOMAIN,chrome.cloudflare-dns.com,REJECT"
+  rules << "DOMAIN,dns.nextdns.io,REJECT"
+end
+if block_quic
+  rules << "AND,((NETWORK,udp),(DST-PORT,443),(NOT,((RULE-SET,china-domain)))),REJECT"
+end
 custom_rules.each { |r| rules << r unless r.to_s.strip.empty? }
 ai_processes.each { |p| rules << "PROCESS-NAME,#{p},#{ai_group}" }
 ai_domains.each { |d| rules << "DOMAIN-SUFFIX,#{d},#{ai_group}" }
@@ -336,7 +373,7 @@ puts YAML.dump(cfg)
 
         let result = try await ProcessRunner.run(
             executable: "/usr/bin/ruby",
-            arguments: ["-e", rubyScript, sourcePath, socketPath, customRulesJSON]
+            arguments: ["-e", rubyScript, sourcePath, socketPath, customRulesJSON, policyJSON]
         )
 
         guard result.status == 0, !result.stdout.isEmpty else {

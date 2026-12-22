@@ -50,8 +50,12 @@ final class ProxyStore {
     }
     var lastVerifiedAIExitIP: String?
 
-    // MARK: - Custom AI Rules
+    // MARK: - Custom AI Rules & Visual Policy
     var customRules: [CustomRuleItem] = []
+    var rulePolicy: RulePolicySettings = RulePolicySettings()
+    var hasPendingRuleChanges: Bool = false
+    var activeKernelRules: [MihomoRuleItem] = []
+    var isLoadingKernelRules: Bool = false
 
     // MARK: - Subscriptions & System Preferences
     var subscriptions: [SubscriptionProfile] = []
@@ -111,6 +115,7 @@ final class ProxyStore {
     private let subscriptionsKey = "aether.subscriptions.v1"
     private let selectedSubKey = "aether.selectedSubscriptionID.v1"
     private let customRulesKey = "aether.customRules.v1"
+    private let rulePolicyKey = "aether.rulePolicy.v1"
     private let ipDriftGuardKey = "aether.ipDriftGuard.v1"
     private let lastAIExitIPKey = "aether.lastAIExitIP.v1"
 
@@ -125,6 +130,7 @@ final class ProxyStore {
 
         loadSubscriptions()
         loadCustomRules()
+        loadRulePolicy()
         setupSleepWakeObservers()
         refreshAppMemory()
 
@@ -304,7 +310,8 @@ final class ProxyStore {
             try await standaloneManager.start(
                 profilePath: profile.localPath,
                 enableSystemProxy: standaloneSystemProxy,
-                customRules: customRules
+                customRules: customRules,
+                policy: rulePolicy
             )
             // Wait up to 2.5s for Unix socket to come up
             for _ in 0..<10 {
@@ -498,25 +505,53 @@ final class ProxyStore {
         }
     }
 
-    // MARK: - Custom AI Rules Management
+    // MARK: - Custom AI Rules & Visual Policy Management
 
-    func addCustomRule(matchType: CustomRuleMatchType, value: String, target: CustomRuleTarget, applyImmediately: Bool = true) async {
+    func addCustomRule(matchType: CustomRuleMatchType, value: String, target: CustomRuleTarget, applyImmediately: Bool = false) async {
         let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
 
         if let idx = customRules.firstIndex(where: { $0.matchType == matchType && $0.value.caseInsensitiveCompare(cleaned) == .orderedSame }) {
             customRules[idx].target = target
+            customRules[idx].enabled = true
         } else {
-            customRules.insert(CustomRuleItem(matchType: matchType, value: cleaned, target: target), at: 0)
+            customRules.insert(CustomRuleItem(matchType: matchType, value: cleaned, target: target, enabled: true), at: 0)
         }
         saveCustomRules()
 
         if applyImmediately && isConnected {
             await applyDualChannelHotReload()
+            hasPendingRuleChanges = false
             showToast("规则已生效：\(cleaned) → \(target.label)")
         } else {
-            showToast("已添加规则：\(cleaned) → \(target.label)")
+            hasPendingRuleChanges = true
+            showToast("已加入规则列表（点击底部「应用并生效」热重载）")
         }
+    }
+
+    func toggleCustomRule(id: UUID) {
+        guard let idx = customRules.firstIndex(where: { $0.id == id }) else { return }
+        customRules[idx].enabled.toggle()
+        saveCustomRules()
+        hasPendingRuleChanges = true
+    }
+
+    func updateCustomRuleTarget(id: UUID, target: CustomRuleTarget) {
+        guard let idx = customRules.firstIndex(where: { $0.id == id }) else { return }
+        customRules[idx].target = target
+        saveCustomRules()
+        hasPendingRuleChanges = true
+    }
+
+    func moveCustomRule(id: UUID, delta: Int) {
+        guard let idx = customRules.firstIndex(where: { $0.id == id }) else { return }
+        let targetIdx = idx + delta
+        guard customRules.indices.contains(targetIdx) else { return }
+        withAnimation(AetherTheme.springSnappy) {
+            customRules.swapAt(idx, targetIdx)
+        }
+        saveCustomRules()
+        hasPendingRuleChanges = true
     }
 
     func removeCustomRule(id: UUID, applyImmediately: Bool = false) async {
@@ -524,7 +559,120 @@ final class ProxyStore {
         saveCustomRules()
         if applyImmediately && isConnected {
             await applyDualChannelHotReload()
+            hasPendingRuleChanges = false
+        } else {
+            hasPendingRuleChanges = true
         }
+    }
+
+    func updateRulePolicy(_ mutate: (inout RulePolicySettings) -> Void) {
+        mutate(&rulePolicy)
+        saveRulePolicy()
+        hasPendingRuleChanges = true
+    }
+
+    func applyPendingRuleChanges() async {
+        await applyDualChannelHotReload()
+        hasPendingRuleChanges = false
+        await refreshKernelRules()
+    }
+
+    func refreshKernelRules() async {
+        guard let client else { return }
+        isLoadingKernelRules = true
+        defer { isLoadingKernelRules = false }
+        if let rules = try? await client.fetchRules() {
+            self.activeKernelRules = rules
+        }
+    }
+
+    /// Simulates top-down rule matching against custom rules + built-in AI rules + active kernel rules.
+    func simulateRuleMatch(input: String) -> RuleSimulationResult? {
+        let q = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return nil }
+
+        // 1. Check enabled custom rules (highest priority)
+        for rule in customRules where rule.enabled {
+            let v = rule.value.lowercased()
+            let hit: Bool
+            switch rule.matchType {
+            case .domain: hit = (q == v)
+            case .domainSuffix: hit = (q == v || q.hasSuffix("." + v))
+            case .domainKeyword: hit = q.contains(v)
+            case .ipCIDR: hit = (q == v || q.hasPrefix(v.split(separator: "/").first.map(String.init) ?? v))
+            case .processName: hit = (q == v)
+            }
+            if hit {
+                return RuleSimulationResult(
+                    query: input,
+                    matchedRule: rule.mihomoRuleString,
+                    targetChannel: rule.target.label,
+                    sourceLabel: "自定义规则"
+                )
+            }
+        }
+
+        // 2. Check active kernel rules (explicit rules first, then MATCH fallback)
+        for rule in activeKernelRules {
+            let t = rule.type.uppercased()
+            let p = rule.payload.lowercased()
+            let hit: Bool
+            switch t {
+            case "DOMAIN": hit = (q == p)
+            case "DOMAIN-SUFFIX": hit = (q == p || q.hasSuffix("." + p))
+            case "DOMAIN-KEYWORD": hit = q.contains(p)
+            case "PROCESS-NAME": hit = (q == p)
+            default: hit = false
+            }
+            if hit {
+                return RuleSimulationResult(
+                    query: input,
+                    matchedRule: "\(rule.type),\(rule.payload)",
+                    targetChannel: rule.proxy,
+                    sourceLabel: "内核规则"
+                )
+            }
+        }
+
+        // 3. Built-in AI domains / processes fallback
+        if DualChannelConfigGenerator.builtInAIDomains.contains(where: { q == $0.lowercased() || q.hasSuffix("." + $0.lowercased()) }) {
+            return RuleSimulationResult(
+                query: input,
+                matchedRule: "内置 AI 防护域名清单",
+                targetChannel: DualChannelConfigGenerator.aiChannelGroup,
+                sourceLabel: "内置 AI 规则"
+            )
+        }
+        if DualChannelConfigGenerator.builtInAIProcesses.contains(where: { q == $0.lowercased() }) {
+            return RuleSimulationResult(
+                query: input,
+                matchedRule: "内置 AI 进程清单",
+                targetChannel: DualChannelConfigGenerator.aiChannelGroup,
+                sourceLabel: "内置 AI 规则"
+            )
+        }
+        if q.hasSuffix(".cn") || q.hasSuffix(".local") || q.hasSuffix(".lan") {
+            return RuleSimulationResult(
+                query: input,
+                matchedRule: "RULE-SET,china/private-domain",
+                targetChannel: "DIRECT",
+                sourceLabel: "国内/局域网规则集"
+            )
+        }
+        return RuleSimulationResult(
+            query: input,
+            matchedRule: "MATCH（兜底规则）",
+            targetChannel: DualChannelConfigGenerator.dailyChannelGroup,
+            sourceLabel: "默认日常通道"
+        )
+    }
+
+    /// Returns names of currently running user-facing macOS apps for easy process-rule picking.
+    func runningAppProcessNames() -> [String] {
+        let names = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .compactMap { $0.executableURL?.lastPathComponent ?? $0.localizedName }
+        return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
     // MARK: - Exit IP Purity Verification + AI Reachability Matrix + IP Drift Guard
@@ -847,7 +995,8 @@ final class ProxyStore {
             let yaml = try await DualChannelConfigGenerator.generateConfigYAML(
                 fromSourceProfilePath: sourcePath,
                 socketPath: DaemonManager.daemonSocketPath,
-                customRules: customRules
+                customRules: customRules,
+                policy: rulePolicy
             )
             let stagedURL = standaloneManager.runtimeDir.appendingPathComponent("staged-daemon-config.yaml")
             try yaml.write(to: stagedURL, atomically: true, encoding: .utf8)
@@ -893,7 +1042,8 @@ final class ProxyStore {
             let yaml = try await DualChannelConfigGenerator.generateConfigYAML(
                 fromSourceProfilePath: sourcePath,
                 socketPath: sock,
-                customRules: customRules
+                customRules: customRules,
+                policy: rulePolicy
             )
             try await client.reloadConfig(yamlPayload: yaml)
 
@@ -901,6 +1051,7 @@ final class ProxyStore {
             if isUsingAetherDaemon {
                 _ = daemonManager.persistRuntimeConfigIfWritable(yaml)
             }
+            hasPendingRuleChanges = false
 
             try? await client.closeAllConnections()
             // Restart live streams cleanly because core reload resets long-lived sockets
@@ -1150,6 +1301,20 @@ final class ProxyStore {
     private func saveCustomRules() {
         if let data = try? JSONEncoder().encode(customRules) {
             UserDefaults.standard.set(data, forKey: customRulesKey)
+        }
+    }
+
+    private func loadRulePolicy() {
+        guard let data = UserDefaults.standard.data(forKey: rulePolicyKey),
+              let saved = try? JSONDecoder().decode(RulePolicySettings.self, from: data) else {
+            return
+        }
+        self.rulePolicy = saved
+    }
+
+    private func saveRulePolicy() {
+        if let data = try? JSONEncoder().encode(rulePolicy) {
+            UserDefaults.standard.set(data, forKey: rulePolicyKey)
         }
     }
 }

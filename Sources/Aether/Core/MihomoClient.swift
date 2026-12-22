@@ -167,6 +167,11 @@ final class MihomoClient: Sendable {
         return try JSONDecoder().decode(MihomoConnectionsSnapshot.self, from: data)
     }
 
+    func fetchRules() async throws -> [MihomoRuleItem] {
+        let data = try await send(method: "GET", path: "/rules")
+        return try JSONDecoder().decode(MihomoRulesResponse.self, from: data).rules
+    }
+
     func closeAllConnections() async throws {
         _ = try await send(method: "DELETE", path: "/connections")
     }

@@ -205,7 +205,12 @@ puts JSON.generate({
         )
     }
 
-    func start(profilePath: String, enableSystemProxy: Bool = true, customRules: [CustomRuleItem] = []) async throws {
+    func start(
+        profilePath: String,
+        enableSystemProxy: Bool = true,
+        customRules: [CustomRuleItem] = [],
+        policy: RulePolicySettings = RulePolicySettings()
+    ) async throws {
         guard let binary = findMihomoBinary() else {
             throw NSError(domain: "Aether", code: 404, userInfo: [
                 NSLocalizedDescriptionKey: "未找到 mihomo 内核（请安装 brew install mihomo 或使用已打包的 Aether.app）"
@@ -219,7 +224,8 @@ puts JSON.generate({
         if let dual = try? await DualChannelConfigGenerator.generateConfigYAML(
             fromSourceProfilePath: profilePath,
             socketPath: Self.socketPath,
-            customRules: customRules
+            customRules: customRules,
+            policy: policy
         ) {
             generatedYAML = prepareStandaloneYAML(dual)
         } else {

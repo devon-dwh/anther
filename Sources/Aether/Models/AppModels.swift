@@ -49,6 +49,7 @@ enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
     case overview = "概览"
     case nodes = "节点"
     case connections = "连接"
+    case rules = "规则"
     case logs = "日志"
     case engine = "内核与订阅"
 
@@ -59,6 +60,7 @@ enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
         case .overview: return "waveform.path.ecg"
         case .nodes: return "square.grid.2x2"
         case .connections: return "point.3.connected.trianglepath.dotted"
+        case .rules: return "slider.horizontal.3"
         case .logs: return "text.alignleft"
         case .engine: return "cpu"
         }
@@ -74,14 +76,30 @@ enum NodeSortOrder: String, CaseIterable, Identifiable, Sendable {
 
 enum CustomRuleMatchType: String, CaseIterable, Identifiable, Codable, Sendable {
     case domainSuffix = "DOMAIN-SUFFIX"
+    case domain = "DOMAIN"
+    case domainKeyword = "DOMAIN-KEYWORD"
+    case ipCIDR = "IP-CIDR"
     case processName = "PROCESS-NAME"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .domainSuffix: return "域名"
-        case .processName: return "进程"
+        case .domainSuffix: return "域名后缀"
+        case .domain: return "精确域名"
+        case .domainKeyword: return "关键词"
+        case .ipCIDR: return "IP 网段"
+        case .processName: return "应用进程"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .domainSuffix: return "例如 github.com（含子域名）"
+        case .domain: return "例如 api.openai.com"
+        case .domainKeyword: return "例如 anthropic"
+        case .ipCIDR: return "例如 192.168.1.0/24"
+        case .processName: return "例如 Cursor 或从右侧选择应用"
         }
     }
 }
@@ -118,10 +136,49 @@ struct CustomRuleItem: Codable, Identifiable, Equatable, Sendable {
     var matchType: CustomRuleMatchType
     var value: String
     var target: CustomRuleTarget
+    var enabled: Bool = true
+
+    init(id: UUID = UUID(), matchType: CustomRuleMatchType, value: String, target: CustomRuleTarget, enabled: Bool = true) {
+        self.id = id
+        self.matchType = matchType
+        self.value = value
+        self.target = target
+        self.enabled = enabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        self.matchType = try c.decode(CustomRuleMatchType.self, forKey: .matchType)
+        self.value = try c.decode(String.self, forKey: .value)
+        self.target = try c.decode(CustomRuleTarget.self, forKey: .target)
+        self.enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
+    }
 
     var mihomoRuleString: String {
-        "\(matchType.rawValue),\(value),\(target.mihomoTarget)"
+        if matchType == .ipCIDR {
+            return "\(matchType.rawValue),\(value),\(target.mihomoTarget),no-resolve"
+        }
+        return "\(matchType.rawValue),\(value),\(target.mihomoTarget)"
     }
+}
+
+/// Visual anti-leak & core routing policy settings persisted by Aether.
+struct RulePolicySettings: Codable, Equatable, Sendable {
+    var blockQUIC: Bool = true
+    var blockDoH: Bool = true
+    var blockIPv6: Bool = true
+    var snifferEnabled: Bool = true
+    var strictRoute: Bool = true
+    var allowLan: Bool = false
+    var mixedPort: Int = 7890
+}
+
+struct RuleSimulationResult: Equatable, Sendable {
+    let query: String
+    let matchedRule: String
+    let targetChannel: String
+    let sourceLabel: String
 }
 
 struct AIMatrixResult: Identifiable, Equatable, Sendable {

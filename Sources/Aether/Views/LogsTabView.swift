@@ -19,49 +19,54 @@ struct LogsTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    TextField("过滤域名、规则命中或错误…", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(AetherTheme.cardFill)
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(AetherTheme.hairline, lineWidth: 0.6))
-                )
+            AetherGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        TextField("过滤域名、规则命中或错误…", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .aetherGlassControl(in: Capsule(), interactive: false)
 
-                Picker("级别", selection: $levelFilter) {
-                    Text("全部").tag("all")
-                    Text("INFO").tag("info")
-                    Text("WARN").tag("warning")
-                    Text("ERR").tag("error")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 196)
+                    Picker("级别", selection: $levelFilter) {
+                        Text("全部").tag("all")
+                        Text("INFO").tag("info")
+                        Text("WARN").tag("warning")
+                        Text("ERR").tag("error")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 196)
 
-                Button {
-                    store.toggleLogsPaused()
-                } label: {
-                    Label(store.isLogsPaused ? "继续" : "暂停", systemImage: store.isLogsPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .buttonStyle(.bordered)
+                    Button {
+                        store.toggleLogsPaused()
+                    } label: {
+                        Label(store.isLogsPaused ? "继续" : "暂停", systemImage: store.isLogsPaused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(store.isLogsPaused ? AetherTheme.amber : .secondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .aetherGlassControl(in: Capsule(), tint: store.isLogsPaused ? AetherTheme.amber : nil, interactive: true)
+                    }
+                    .buttonStyle(.plain)
 
-                Button {
-                    store.clearLogs()
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12))
+                    Button {
+                        store.clearLogs()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, height: 30)
+                            .aetherGlassControl(in: Circle(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清空日志")
                 }
-                .buttonStyle(.bordered)
-                .help("清空日志")
             }
             .padding(.leading, 8)
             .padding(.trailing, 20)

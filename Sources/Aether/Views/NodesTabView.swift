@@ -12,67 +12,62 @@ struct NodesTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    TextField("搜索节点或分组…", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(AetherTheme.cardFill)
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(AetherTheme.hairline, lineWidth: 0.6))
-                )
-
-                Button {
-                    withAnimation(AetherTheme.springSnappy) {
-                        sortOrder = (sortOrder == .original) ? .latencyAsc : .original
+            AetherGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        TextField("搜索节点或分组…", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
                     }
-                } label: {
-                    Label(sortOrder.rawValue, systemImage: "arrow.up.arrow.down")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(sortOrder == .latencyAsc ? AetherTheme.emerald : .secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(sortOrder == .latencyAsc ? AetherTheme.emeraldSoft : AetherTheme.cardFill)
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("切换默认排序 / 延迟升序")
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .aetherGlassControl(in: Capsule(), interactive: false)
 
-                Button {
-                    withAnimation(AetherTheme.springSnappy) {
-                        hideUnavailable.toggle()
+                    Button {
+                        withAnimation(AetherTheme.springSnappy) {
+                            sortOrder = (sortOrder == .original) ? .latencyAsc : .original
+                        }
+                    } label: {
+                        Label(sortOrder.rawValue, systemImage: "arrow.up.arrow.down")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(sortOrder == .latencyAsc ? AetherTheme.emerald : .secondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .aetherGlassControl(in: Capsule(), tint: sortOrder == .latencyAsc ? AetherTheme.emerald : nil, interactive: true)
                     }
-                } label: {
-                    Label("仅可用", systemImage: hideUnavailable ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(hideUnavailable ? AetherTheme.emerald : .secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(hideUnavailable ? AetherTheme.emeraldSoft : AetherTheme.cardFill)
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("隐藏无延迟记录或超时节点")
+                    .buttonStyle(.plain)
+                    .help("切换默认排序 / 延迟升序")
 
-                Button {
-                    Task { await store.refreshCoreSnapshot() }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .medium))
+                    Button {
+                        withAnimation(AetherTheme.springSnappy) {
+                            hideUnavailable.toggle()
+                        }
+                    } label: {
+                        Label("仅可用", systemImage: hideUnavailable ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(hideUnavailable ? AetherTheme.emerald : .secondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .aetherGlassControl(in: Capsule(), tint: hideUnavailable ? AetherTheme.emerald : nil, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help("隐藏无延迟记录或超时节点")
+
+                    Button {
+                        Task { await store.refreshCoreSnapshot() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, height: 30)
+                            .aetherGlassControl(in: Circle(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help("刷新节点列表")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
             }
             .padding(.leading, 8)
             .padding(.trailing, 20)
