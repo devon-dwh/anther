@@ -239,7 +239,10 @@ cfg["dns"] = {
     "localhost.ptlogin2.qq.com",
     "*.msftncsi.com", "www.msftconnecttest.com",
     "time.*.com", "ntp.*.com",
-    "+.stun.*.*", "+.stun.*.*.*"
+    "+.stun.*.*", "+.stun.*.*.*",
+    "+.weixin.qq.com", "+.wechat.com", "+.work.weixin.qq.com",
+    "+.qq.com", "+.qpic.cn", "+.qlogo.cn", "+.gtimg.cn", "+.tenpay.com",
+    "+.feishu.cn", "+.dingtalk.com"
   ],
   "default-nameserver" => ["223.5.5.5", "119.29.29.29"],
   "proxy-server-nameserver" => [

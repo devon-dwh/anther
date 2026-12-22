@@ -89,26 +89,6 @@ struct RulesTabView: View {
     private var headerBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 8) {
-                if subTab != .custom {
-                    Button {
-                        withAnimation(AetherTheme.springSnappy) {
-                            subTab = .custom
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("返回")
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5.5)
-                        .aetherGlassControl(in: Capsule(), interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                    .transition(.opacity.combined(with: .move(edge: .leading)))
-                }
                 Text("规则")
                     .font(.system(size: 20, weight: .bold, design: .rounded))
                 if !store.customRules.isEmpty {
@@ -222,6 +202,22 @@ struct RulesTabView: View {
                         .tint(AetherTheme.emerald)
                         .disabled(ruleValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+
+                    // One-click common domestic direct bypass presets
+                    HStack(spacing: 6) {
+                        Text("常用不走代理：")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        AetherFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                            directQuickAddChip("微信", type: .processName, value: "WeChat")
+                            directQuickAddChip("QQ", type: .processName, value: "QQ")
+                            directQuickAddChip("企业微信", type: .processName, value: "WeCom")
+                            directQuickAddChip("钉钉", type: .processName, value: "DingTalk")
+                            directQuickAddChip("飞书", type: .processName, value: "Feishu")
+                            directQuickAddChip("网易云", type: .processName, value: "NeteaseMusic")
+                            directQuickAddChip("苹果服务", type: .domainSuffix, value: "apple.com")
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -232,23 +228,24 @@ struct RulesTabView: View {
                         Text("已配置的规则")
                             .font(.system(size: 14, weight: .semibold))
                         Spacer()
-                        if !store.customRules.isEmpty {
-                            Text("靠前的规则优先级更高")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
+                        Button {
+                            store.restoreDefaultCustomRules()
+                        } label: {
+                            Text("补充默认规则")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(Capsule().fill(AetherTheme.cardFill))
                         }
+                        .buttonStyle(.plain)
                     }
 
                     if store.customRules.isEmpty {
-                        VStack(spacing: 10) {
-                            Text("还没有自定义规则，默认由双通道 AI 防护自动分流（点击下方示例仅填入上方输入框）")
+                        VStack(spacing: 8) {
+                            Text("当前没有自定义规则，可点击上方「常用不走代理」或「补充默认规则」快速添加")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
-                            AetherFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                                quickPresetChip("github.com → 日常海外", type: .domainSuffix, value: "github.com", target: .daily)
-                                quickPresetChip("openai.com → 反重力·AI", type: .domainSuffix, value: "openai.com", target: .ai)
-                                quickPresetChip("apple.com → 直连", type: .domainSuffix, value: "apple.com", target: .direct)
-                            }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
@@ -265,26 +262,28 @@ struct RulesTabView: View {
         }
     }
 
-    private func quickPresetChip(_ title: String, type: CustomRuleMatchType, value: String, target: CustomRuleTarget) -> some View {
-        Button {
-            withAnimation(AetherTheme.springSnappy) {
-                self.matchType = type
-                self.ruleValue = value
-                self.target = target
-            }
+    private func directQuickAddChip(_ title: String, type: CustomRuleMatchType, value: String) -> some View {
+        let alreadyAdded = store.customRules.contains {
+            $0.matchType == type && $0.value.caseInsensitiveCompare(value) == .orderedSame && $0.target == .direct
+        }
+        return Button {
+            guard !alreadyAdded else { return }
+            Task { await store.addCustomRule(matchType: type, value: value, target: .direct, applyImmediately: false) }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.up.left.circle")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(AetherTheme.emerald)
+            HStack(spacing: 4) {
+                Image(systemName: alreadyAdded ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(alreadyAdded ? AetherTheme.emerald : .secondary)
                 Text(title)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(alreadyAdded ? AetherTheme.emerald : .primary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(AetherTheme.cardFill))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(alreadyAdded ? AetherTheme.emeraldSoft : AetherTheme.cardFill))
         }
         .buttonStyle(.plain)
+        .disabled(alreadyAdded)
     }
 
     private func customRuleRow(rule: CustomRuleItem, index: Int, total: Int) -> some View {

@@ -122,6 +122,7 @@ final class ProxyStore {
     private let subscriptionsKey = "aether.subscriptions.v1"
     private let selectedSubKey = "aether.selectedSubscriptionID.v1"
     private let customRulesKey = "aether.customRules.v1"
+    private let defaultRulesSeededKey = "aether.defaultRulesSeeded.v1"
     private let rulePolicyKey = "aether.rulePolicy.v1"
     private let ipDriftGuardKey = "aether.ipDriftGuard.v1"
     private let lastAIExitIPKey = "aether.lastAIExitIP.v1"
@@ -1306,13 +1307,49 @@ final class ProxyStore {
         }
     }
 
+    static let defaultCustomRules: [CustomRuleItem] = [
+        CustomRuleItem(matchType: .processName, value: "WeChat", target: .direct),
+        CustomRuleItem(matchType: .processName, value: "QQ", target: .direct),
+        CustomRuleItem(matchType: .processName, value: "Feishu", target: .direct),
+        CustomRuleItem(matchType: .domainSuffix, value: "weixin.qq.com", target: .direct),
+        CustomRuleItem(matchType: .domainSuffix, value: "qq.com", target: .direct),
+        CustomRuleItem(matchType: .domainSuffix, value: "github.com", target: .daily)
+    ]
+
+    func restoreDefaultCustomRules() {
+        var merged = customRules
+        for item in Self.defaultCustomRules {
+            let exists = merged.contains {
+                $0.matchType == item.matchType && $0.value.caseInsensitiveCompare(item.value) == .orderedSame
+            }
+            if !exists {
+                merged.append(item)
+            }
+        }
+        withAnimation(AetherTheme.springSnappy) {
+            customRules = merged
+        }
+        saveCustomRules()
+        showToast("已补充默认直连与常用规则（点击底部「立即应用」生效）")
+    }
+
     private func loadCustomRules() {
-        guard let data = UserDefaults.standard.data(forKey: customRulesKey),
-              let saved = try? JSONDecoder().decode([CustomRuleItem].self, from: data) else {
+        if let data = UserDefaults.standard.data(forKey: customRulesKey),
+           let saved = try? JSONDecoder().decode([CustomRuleItem].self, from: data),
+           !saved.isEmpty {
+            self.customRules = saved
+            self.committedCustomRules = saved
+            UserDefaults.standard.set(true, forKey: defaultRulesSeededKey)
             return
         }
-        self.customRules = saved
-        self.committedCustomRules = saved
+
+        // First launch or empty rules: pre-populate practical WeChat/QQ/Feishu direct + GitHub defaults once
+        if !UserDefaults.standard.bool(forKey: defaultRulesSeededKey) {
+            UserDefaults.standard.set(true, forKey: defaultRulesSeededKey)
+            self.customRules = Self.defaultCustomRules
+            self.committedCustomRules = []
+            saveCustomRules()
+        }
     }
 
     private func saveCustomRules() {
