@@ -16,7 +16,14 @@ final class ProxyStore {
     var activeToast: ToastBannerItem?
 
     var proxyMode: ProxyMode = .rule
+    var lastActiveProxyMode: ProxyMode = .rule
+    var isTogglingProxy: Bool = false
     var runtimeConfig: MihomoRuntimeConfig?
+
+    /// Master proxy switch: true when connected and actively routing via Rule or Global mode.
+    var isProxyEnabled: Bool {
+        isConnected && proxyMode != .direct
+    }
 
     // MARK: - Proxies & Latency
     var allProxies: [String: MihomoProxyNode] = [:]
@@ -130,6 +137,7 @@ final class ProxyStore {
     private let rulePolicyKey = "aether.rulePolicy.v1"
     private let ipDriftGuardKey = "aether.ipDriftGuard.v1"
     private let maskIPKey = "aether.maskIPAddresses.v1"
+    private let lastActiveModeKey = "aether.lastActiveProxyMode.v1"
     private let lastAIExitIPKey = "aether.lastAIExitIP.v1"
 
     init() {
@@ -140,6 +148,11 @@ final class ProxyStore {
             self.ipDriftGuardEnabled = UserDefaults.standard.bool(forKey: ipDriftGuardKey)
         }
         self.maskIPAddresses = UserDefaults.standard.bool(forKey: maskIPKey)
+        if let savedMode = UserDefaults.standard.string(forKey: lastActiveModeKey),
+           let parsed = ProxyMode(rawValue: savedMode),
+           parsed != .direct {
+            self.lastActiveProxyMode = parsed
+        }
         self.lastVerifiedAIExitIP = UserDefaults.standard.string(forKey: lastAIExitIPKey)
 
         loadSubscriptions()
@@ -389,6 +402,10 @@ final class ProxyStore {
             self.runtimeConfig = cfg
             if let m = cfg.mode?.lowercased(), let parsed = ProxyMode(rawValue: m) {
                 self.proxyMode = parsed
+                if parsed != .direct {
+                    self.lastActiveProxyMode = parsed
+                    UserDefaults.standard.set(parsed.rawValue, forKey: lastActiveModeKey)
+                }
             }
             self.allProxies = proxyResult.proxies
             self.providerNames = proxyResult.providerNames
@@ -406,17 +423,84 @@ final class ProxyStore {
             return
         }
         let old = proxyMode
+        if mode != .direct {
+            lastActiveProxyMode = mode
+            UserDefaults.standard.set(mode.rawValue, forKey: lastActiveModeKey)
+        }
         withAnimation(AetherTheme.springSnappy) {
             proxyMode = mode
         }
         do {
             try await client.setMode(mode)
+            if isUsingStandaloneEngine {
+                let port = runtimeConfig?.mixedPort ?? rulePolicy.mixedPort
+                await SystemMetrics.setSystemProxyAsync(enabled: mode != .direct, port: port)
+            }
             await refreshCoreSnapshot()
         } catch {
             withAnimation(AetherTheme.springSnappy) {
                 proxyMode = old
             }
             showToast("切换模式失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    /// One-click master switch to enable or disable proxy routing without root password prompts.
+    func setProxyEnabled(_ enabled: Bool) async {
+        guard !isTogglingProxy else { return }
+        isTogglingProxy = true
+        defer { isTogglingProxy = false }
+
+        if enabled {
+            if !isConnected {
+                await connectInitial()
+            }
+            guard let client else {
+                showToast("未检测到运行中的内核，请先在「内核与订阅」启动服务", isError: true)
+                return
+            }
+            let targetMode = (lastActiveProxyMode == .direct) ? .rule : lastActiveProxyMode
+            do {
+                try await client.setMode(targetMode)
+                if isUsingStandaloneEngine {
+                    let port = runtimeConfig?.mixedPort ?? rulePolicy.mixedPort
+                    await SystemMetrics.setSystemProxyAsync(enabled: true, port: port)
+                }
+                withAnimation(AetherTheme.springSnappy) {
+                    proxyMode = targetMode
+                }
+                await refreshCoreSnapshot()
+                showToast("已启动代理（\(targetMode.label)模式）")
+            } catch {
+                showToast("启动代理失败：\(error.localizedDescription)", isError: true)
+            }
+        } else {
+            guard let client else { return }
+            if proxyMode != .direct {
+                lastActiveProxyMode = proxyMode
+                UserDefaults.standard.set(proxyMode.rawValue, forKey: lastActiveModeKey)
+            }
+            do {
+                try await client.setMode(.direct)
+                if isUsingStandaloneEngine {
+                    let port = runtimeConfig?.mixedPort ?? rulePolicy.mixedPort
+                    await SystemMetrics.setSystemProxyAsync(enabled: false, port: port)
+                }
+                // Close active proxied connections (keep DIRECT sessions like WeChat/QQ intact)
+                if let snap = try? await client.fetchConnections(), let list = snap.connections {
+                    for conn in list where conn.chains.first != "DIRECT" {
+                        try? await client.closeConnection(id: conn.id)
+                    }
+                }
+                withAnimation(AetherTheme.springSnappy) {
+                    proxyMode = .direct
+                }
+                await refreshCoreSnapshot()
+                await refreshConnectionsOnce()
+                showToast("已关闭代理（全部直连）")
+            } catch {
+                showToast("关闭代理失败：\(error.localizedDescription)", isError: true)
+            }
         }
     }
 

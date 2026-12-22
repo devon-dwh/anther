@@ -49,20 +49,35 @@ struct MenuBarPopoverView: View {
     private var headerBar: some View {
         HStack(spacing: 8) {
             BreathingOrb(
-                isActive: store.isConnected,
+                isActive: store.isProxyEnabled && store.isPopoverVisible,
                 color: store.hasPurityAlert ? AetherTheme.coral : AetherTheme.emerald,
                 size: 8
             )
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Aether")
-                    .font(.system(size: 14.5, weight: .bold, design: .rounded))
-                Text(store.purityReport.map { "\(store.formattedIP($0.ip)) · \($0.countryCode)" } ?? store.activeExitNodeName)
+                HStack(spacing: 6) {
+                    Text("Aether")
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                    Toggle("", isOn: Binding(
+                        get: { store.isProxyEnabled },
+                        set: { enabled in Task { await store.setProxyEnabled(enabled) } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .disabled(store.isTogglingProxy)
+                    .help(store.isProxyEnabled ? "关闭代理 (⌘⇧T)" : "启动代理 (⌘⇧T)")
+                }
+                Text(store.isProxyEnabled
+                     ? (store.purityReport.map { "\(store.formattedIP($0.ip)) · \($0.countryCode)" } ?? store.activeExitNodeName)
+                     : (store.isConnected ? "代理已关闭 · 全部直连" : "内核未连接"))
                     .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(store.hasPurityAlert ? AetherTheme.coral : .secondary)
+                    .foregroundStyle(store.isProxyEnabled && store.hasPurityAlert ? AetherTheme.coral : .secondary)
                     .lineLimit(1)
                     .onTapGesture {
-                        store.toggleMaskIPAddresses()
+                        if store.isProxyEnabled {
+                            store.toggleMaskIPAddresses()
+                        }
                     }
                     .help("单击切换 IP 打码显示")
             }

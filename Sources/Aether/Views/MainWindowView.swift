@@ -282,21 +282,27 @@ struct MainWindowView: View {
 
             sidebarUpdateCard
 
-            // Mini bottom speed & efficiency capsule
+            // Mini bottom proxy toggle, speed & efficiency capsule
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     BreathingOrb(
-                        isActive: store.isConnected && store.isMainWindowVisible,
+                        isActive: store.isProxyEnabled && store.isMainWindowVisible,
                         color: store.hasPurityAlert ? AetherTheme.amber : AetherTheme.emerald,
                         size: 7
                     )
-                    Text(store.isConnected ? (store.hasPurityAlert ? "出口告警" : "已连接") : "未连接")
+                    Text(store.isProxyEnabled ? (store.hasPurityAlert ? "出口告警" : "代理开启") : (store.isConnected ? "已关闭" : "未连接"))
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(store.hasPurityAlert ? AetherTheme.amber : .primary)
+                        .foregroundStyle(store.isProxyEnabled && store.hasPurityAlert ? AetherTheme.amber : (store.isProxyEnabled ? .primary : .secondary))
                     Spacer()
-                    Text(String(format: "%.0f MB", store.appMemoryMB))
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    Toggle("", isOn: Binding(
+                        get: { store.isProxyEnabled },
+                        set: { enabled in Task { await store.setProxyEnabled(enabled) } }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .disabled(store.isTogglingProxy)
+                    .help(store.isProxyEnabled ? "关闭代理 (⌘⇧T)" : "启动代理 (⌘⇧T)")
                 }
 
                 HStack {

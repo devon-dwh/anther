@@ -135,6 +135,11 @@ struct AetherApp: App {
                 }
                 .keyboardShortcut("0", modifiers: .command)
 
+                Button(store.isProxyEnabled ? "关闭代理（全部直连）" : "启动代理") {
+                    Task { await store.setProxyEnabled(!store.isProxyEnabled) }
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("刷新内核状态") {
@@ -198,7 +203,7 @@ struct AetherApp: App {
     }
 
     private var menuBarSymbolName: String {
-        if !store.isConnected { return "wind.circle" }
+        if !store.isProxyEnabled { return "wind.circle" }
         if store.hasPurityAlert { return "exclamationmark.triangle" }
         return "wind"
     }
