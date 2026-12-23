@@ -49,6 +49,9 @@ if [[ -n "${MIHOMO_SRC}" ]]; then
   cp "${MIHOMO_SRC}" "${APP_DIR}/Contents/Helpers/mihomo"
   chmod +x "${APP_DIR}/Contents/Helpers/mihomo"
   echo "    Bundled Mihomo SHA-256: $(shasum -a 256 "${APP_DIR}/Contents/Helpers/mihomo" | awk '{print $1}')"
+else
+  echo "Error: Mihomo binary not found (checked /opt/homebrew/bin/mihomo, /usr/local/bin/mihomo, Clash Verge). Aborting build." >&2
+  exit 1
 fi
 
 cat > "${APP_DIR}/Contents/Info.plist" << PLIST

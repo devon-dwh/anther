@@ -4,17 +4,23 @@ struct LogsTabView: View {
     @Environment(ProxyStore.self) private var store
     @State private var searchText = ""
     @State private var levelFilter: String = "all"
+    @State private var cachedLogs: [MihomoLogEntry] = []
 
     private let levels = ["all", "info", "warning", "error"]
 
-    private var filteredLogs: [MihomoLogEntry] {
+    private func recomputeFilteredLogs() {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return store.logEntries.filter { entry in
+        var out: [MihomoLogEntry] = []
+        out.reserveCapacity(store.logEntries.count)
+        for entry in store.logEntries.reversed() {
             let levelOK = (levelFilter == "all") || entry.type.lowercased().hasPrefix(levelFilter)
-            guard levelOK else { return false }
-            if q.isEmpty { return true }
-            return entry.payload.lowercased().contains(q) || entry.type.lowercased().contains(q)
-        }.reversed()
+            guard levelOK else { continue }
+            if !q.isEmpty {
+                guard entry.payload.lowercased().contains(q) || entry.type.lowercased().contains(q) else { continue }
+            }
+            out.append(entry)
+        }
+        cachedLogs = out
     }
 
     var body: some View {
@@ -77,7 +83,7 @@ struct LogsTabView: View {
             .padding(.top, 20)
             .padding(.bottom, 12)
 
-            if filteredLogs.isEmpty {
+            if cachedLogs.isEmpty {
                 VStack(spacing: 8) {
                     Spacer()
                     Image(systemName: "text.alignleft")
@@ -92,7 +98,7 @@ struct LogsTabView: View {
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(alignment: .leading, spacing: 5) {
-                        ForEach(filteredLogs) { entry in
+                        ForEach(cachedLogs) { entry in
                             LogEntryRow(entry: entry)
                         }
                     }
@@ -102,6 +108,11 @@ struct LogsTabView: View {
                 }
             }
         }
+        .onAppear { recomputeFilteredLogs() }
+        .onChange(of: store.logEntries.count) { _, _ in recomputeFilteredLogs() }
+        .onChange(of: store.logEntries.last?.id) { _, _ in recomputeFilteredLogs() }
+        .onChange(of: searchText) { _, _ in recomputeFilteredLogs() }
+        .onChange(of: levelFilter) { _, _ in recomputeFilteredLogs() }
     }
 }
 

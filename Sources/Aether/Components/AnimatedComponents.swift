@@ -169,7 +169,7 @@ struct ModeSegmentedControl: View {
     }
 }
 
-// MARK: - Smooth Rolling Telemetry Numbers
+// MARK: - Zero-CPU GPU CoreAnimation Rolling Telemetry Numbers
 
 struct SmoothSpeedText: View {
     let bytesPerSec: Int64
@@ -180,21 +180,17 @@ struct SmoothSpeedText: View {
 
     var body: some View {
         let parts = ByteFormatter.speedParts(bytesPerSec)
-        HStack(alignment: .firstTextBaseline, spacing: fontSize >= 16 ? 5 : 3) {
-            if let prefix {
-                Text(prefix)
-            }
-            Text(parts.value)
-                .contentTransition(.numericText(value: Double(bytesPerSec)))
-            Text(parts.unit)
-                .contentTransition(.opacity)
-        }
-        .font(.system(size: fontSize, weight: weight, design: .monospaced))
-        .monospacedDigit()
-        .foregroundStyle(color)
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
-        .animation(.smooth(duration: 0.42), value: parts)
+        let displayValue = prefix.map { "\($0) \(parts.value)" } ?? parts.value
+        GPURollingMetricView(
+            valueText: displayValue,
+            unitText: parts.unit,
+            numericValue: Double(bytesPerSec),
+            fontSize: fontSize,
+            weight: nsFontWeight(weight),
+            color: NSColor(color),
+            spacing: fontSize >= 16 ? 5 : 3
+        )
+        .frame(height: ceil(fontSize * 1.32))
     }
 }
 
@@ -202,92 +198,327 @@ struct SmoothSizeText: View {
     let bytes: Int64
     var fontSize: CGFloat = 10.5
     var weight: Font.Weight = .regular
+    var color: Color = Color(nsColor: .tertiaryLabelColor)
 
     var body: some View {
         let parts = ByteFormatter.sizeParts(bytes)
-        HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(parts.value)
-                .contentTransition(.numericText(value: Double(bytes)))
-            Text(parts.unit)
-                .contentTransition(.opacity)
-        }
-        .font(.system(size: fontSize, weight: weight, design: .monospaced))
-        .monospacedDigit()
-        .lineLimit(1)
-        .animation(.smooth(duration: 0.42), value: parts)
+        GPURollingMetricView(
+            valueText: parts.value,
+            unitText: parts.unit,
+            numericValue: Double(bytes),
+            fontSize: fontSize,
+            weight: nsFontWeight(weight),
+            color: NSColor(color),
+            spacing: 3
+        )
+        .frame(height: ceil(fontSize * 1.36))
     }
 }
 
-// MARK: - Hardware-Accelerated Continuous Flowing Traffic Waveform Canvas
+struct SmoothCountText: View {
+    let count: Int
+    let unit: String
+    var fontSize: CGFloat = 11
+    var weight: Font.Weight = .regular
+    var color: Color = Color(nsColor: .secondaryLabelColor)
+    var alignment: HorizontalAlignment = .leading
 
-@MainActor
-private final class SparklineAnimator {
-    var renderTime: TimeInterval?
-    var lastFrameTime: TimeInterval?
-    var displayedMaxVal: Double = 1024.0 * 1.18
-    var hasInitializedMax: Bool = false
-
-    func step(
-        now: Date,
-        points: [SpeedPoint],
-        windowDuration: TimeInterval,
-        leadDelay: TimeInterval
-    ) -> (tLeft: TimeInterval, tRight: TimeInterval, maxVal: Double) {
-        let nowSec = now.timeIntervalSinceReferenceDate
-        let rawDt = lastFrameTime.map { nowSec - $0 } ?? (1.0 / 60.0)
-        lastFrameTime = nowSec
-        let dt = min(max(rawDt, 0.0), 0.1)
-
-        // Trailing wall clock by ~1 sample interval keeps the incoming sample already buffered
-        // ahead of x = w, letting the waveform glide continuously right-to-left at display refresh rate.
-        let desiredTime: TimeInterval
-        if let latest = points.last?.timestamp.timeIntervalSinceReferenceDate {
-            desiredTime = min(nowSec - leadDelay, latest)
-        } else {
-            desiredTime = nowSec - leadDelay
-        }
-
-        let currentRenderTime: TimeInterval
-        if let prev = renderTime {
-            let diff = desiredTime - prev
-            if abs(diff) > 3.0 {
-                currentRenderTime = desiredTime
-            } else if diff > 0 {
-                // Exact 1.0x speed in steady state; smooth exponential catch-up after minor stream jitter
-                let advance = dt + (diff - dt) * (1.0 - exp(-dt * 6.0))
-                currentRenderTime = min(desiredTime, prev + max(0.0, advance))
-            } else {
-                currentRenderTime = prev
-            }
-        } else {
-            currentRenderTime = desiredTime
-        }
-        renderTime = currentRenderTime
-
-        let tRight = currentRenderTime
-        let tLeft = tRight - windowDuration
-
-        // Smooth exponential Y-axis auto-scale: expand swiftly for incoming peaks, relax gently as old peaks exit
-        var visiblePeak: Double = 0
-        for pt in points {
-            let ts = pt.timestamp.timeIntervalSinceReferenceDate
-            if ts >= tLeft - 0.5 && ts <= tRight + 0.8 {
-                visiblePeak = max(visiblePeak, max(pt.down, pt.up))
-            }
-        }
-        let targetMax = max(1024.0, visiblePeak) * 1.18
-        if !hasInitializedMax {
-            displayedMaxVal = targetMax
-            hasInitializedMax = true
-        } else {
-            let rate = targetMax > displayedMaxVal ? 9.0 : 2.8
-            let alpha = 1.0 - exp(-dt * rate)
-            displayedMaxVal += (targetMax - displayedMaxVal) * alpha
-        }
-
-        return (tLeft, tRight, displayedMaxVal)
+    var body: some View {
+        GPURollingMetricView(
+            valueText: "\(count)",
+            unitText: unit,
+            numericValue: Double(count),
+            fontSize: fontSize,
+            weight: nsFontWeight(weight),
+            color: NSColor(color),
+            spacing: 4,
+            alignRight: alignment == .trailing
+        )
+        .frame(height: ceil(fontSize * 1.36))
     }
 }
+
+private func nsFontWeight(_ weight: Font.Weight) -> NSFont.Weight {
+    switch weight {
+    case .ultraLight: return .ultraLight
+    case .thin: return .thin
+    case .light: return .light
+    case .regular: return .regular
+    case .medium: return .medium
+    case .semibold: return .semibold
+    case .bold: return .bold
+    case .heavy: return .heavy
+    case .black: return .black
+    default: return .regular
+    }
+}
+
+/// Pure GPU CoreAnimation rolling numeric text (`CATextLayer` + `CABasicAnimation`).
+/// Avoids SwiftUI `.contentTransition(.numericText())` CPU RenderBox blur/clipping overhead
+/// while delivering crisp 120fps WindowServer-composited roll transitions.
+private struct GPURollingMetricView: NSViewRepresentable {
+    let valueText: String
+    let unitText: String
+    let numericValue: Double
+    let fontSize: CGFloat
+    let weight: NSFont.Weight
+    let color: NSColor
+    let spacing: CGFloat
+    var alignRight: Bool = false
+
+    func makeNSView(context: Context) -> RollingMetricHostView {
+        RollingMetricHostView()
+    }
+
+    func updateNSView(_ nsView: RollingMetricHostView, context: Context) {
+        nsView.configure(
+            valueText: valueText,
+            unitText: unitText,
+            numericValue: numericValue,
+            fontSize: fontSize,
+            weight: weight,
+            color: color,
+            spacing: spacing,
+            alignRight: alignRight
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: RollingMetricHostView, context: Context) -> CGSize? {
+        let intrinsic = nsView.intrinsicContentSize
+        if alignRight, let proposedW = proposal.width, proposedW.isFinite {
+            return CGSize(width: max(intrinsic.width, min(proposedW, 90)), height: intrinsic.height)
+        }
+        return intrinsic
+    }
+
+    final class RollingMetricHostView: NSView {
+        private let valueLayer = CATextLayer()
+        private let outgoingValueLayer = CATextLayer()
+        private let unitLayer = CATextLayer()
+
+        private var currentValueText: String?
+        private var currentUnitText: String?
+        private var currentNumericValue: Double = 0
+        private var currentFontSize: CGFloat = 14
+        private var currentWeight: NSFont.Weight = .regular
+        private var currentColor: NSColor = .labelColor
+        private var currentSpacing: CGFloat = 4
+        private var currentAlignRight: Bool = false
+        private var cachedIntrinsicSize: NSSize = NSSize(width: 40, height: 18)
+
+        override var isFlipped: Bool { true }
+        override var intrinsicContentSize: NSSize { cachedIntrinsicSize }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.masksToBounds = true
+            setupLayers()
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        private func setupLayers() {
+            guard let root = layer else { return }
+            let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+            for tl in [outgoingValueLayer, valueLayer, unitLayer] {
+                tl.contentsScale = scale
+                tl.alignmentMode = .left
+                tl.truncationMode = .none
+                tl.isWrapped = false
+                root.addSublayer(tl)
+            }
+            outgoingValueLayer.opacity = 0
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            outgoingValueLayer.contentsScale = scale
+            valueLayer.contentsScale = scale
+            unitLayer.contentsScale = scale
+            CATransaction.commit()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyStyle()
+        }
+
+        override func layout() {
+            super.layout()
+            layoutTextLayers(animateUnitX: false)
+        }
+
+        private func makeFont() -> NSFont {
+            NSFont.monospacedSystemFont(ofSize: currentFontSize, weight: currentWeight)
+        }
+
+        private func applyStyle() {
+            let font = makeFont()
+            let cgColor = currentColor.cgColor
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for tl in [outgoingValueLayer, valueLayer, unitLayer] {
+                tl.font = font
+                tl.fontSize = currentFontSize
+                tl.foregroundColor = cgColor
+            }
+            CATransaction.commit()
+        }
+
+        private func measure(_ text: String, font: NSFont) -> CGSize {
+            let s = (text as NSString).size(withAttributes: [.font: font])
+            return CGSize(width: ceil(s.width) + 1, height: ceil(s.height))
+        }
+
+        private func layoutTextLayers(animateUnitX: Bool) {
+            let font = makeFont()
+            let valSize = measure(currentValueText ?? "", font: font)
+            let unitSize = currentUnitText.map { $0.isEmpty ? .zero : measure($0, font: font) } ?? .zero
+            let gap = unitSize.width > 0 ? currentSpacing : 0
+            let totalWidth = valSize.width + gap + unitSize.width
+            let lineHeight = max(valSize.height, unitSize.height)
+            let newIntrinsic = NSSize(width: ceil(totalWidth), height: ceil(max(lineHeight, currentFontSize * 1.3)))
+            if abs(newIntrinsic.width - cachedIntrinsicSize.width) > 0.5 || abs(newIntrinsic.height - cachedIntrinsicSize.height) > 0.5 {
+                cachedIntrinsicSize = newIntrinsic
+                invalidateIntrinsicContentSize()
+            }
+
+            let originX: CGFloat = currentAlignRight ? max(0, bounds.width - totalWidth) : 0
+            let originY: CGFloat = floor((bounds.height - lineHeight) * 0.5)
+
+            let valFrame = CGRect(x: originX, y: originY, width: valSize.width, height: lineHeight)
+            let unitFrame = CGRect(x: originX + valSize.width + gap, y: originY, width: unitSize.width, height: lineHeight)
+
+            let oldUnitX = unitLayer.position.x
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            valueLayer.frame = valFrame
+            outgoingValueLayer.frame = valFrame
+            unitLayer.frame = unitFrame
+            CATransaction.commit()
+
+            if animateUnitX && unitSize.width > 0 && abs(oldUnitX - unitLayer.position.x) > 0.5 {
+                let slide = CABasicAnimation(keyPath: "position.x")
+                slide.fromValue = oldUnitX
+                slide.toValue = unitLayer.position.x
+                slide.duration = 0.24
+                slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                unitLayer.add(slide, forKey: "aether.unitSlide")
+            }
+        }
+
+        func configure(
+            valueText: String,
+            unitText: String,
+            numericValue: Double,
+            fontSize: CGFloat,
+            weight: NSFont.Weight,
+            color: NSColor,
+            spacing: CGFloat,
+            alignRight: Bool
+        ) {
+            let styleChanged = currentFontSize != fontSize || currentWeight != weight || currentColor != color
+            let valueChanged = currentValueText != valueText
+            let unitChanged = currentUnitText != unitText
+            let layoutChanged = currentSpacing != spacing || currentAlignRight != alignRight
+
+            let previousValue = currentValueText
+            let previousNumeric = currentNumericValue
+
+            currentFontSize = fontSize
+            currentWeight = weight
+            currentColor = color
+            currentSpacing = spacing
+            currentAlignRight = alignRight
+            currentValueText = valueText
+            currentUnitText = unitText
+            currentNumericValue = numericValue
+
+            if styleChanged || previousValue == nil {
+                applyStyle()
+            }
+
+            if previousValue == nil {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                valueLayer.string = valueText
+                unitLayer.string = unitText
+                valueLayer.opacity = 1
+                outgoingValueLayer.opacity = 0
+                CATransaction.commit()
+                layoutTextLayers(animateUnitX: false)
+                return
+            }
+
+            guard valueChanged || unitChanged || styleChanged || layoutChanged else { return }
+
+            let rising = numericValue >= previousNumeric
+            let offset: CGFloat = rising ? 6.0 : -6.0
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if valueChanged, let prev = previousValue {
+                outgoingValueLayer.string = prev
+                valueLayer.string = valueText
+            }
+            if unitChanged {
+                unitLayer.string = unitText
+            }
+            CATransaction.commit()
+
+            layoutTextLayers(animateUnitX: valueChanged)
+
+            if valueChanged {
+                outgoingValueLayer.removeAllAnimations()
+                valueLayer.removeAllAnimations()
+
+                let baseY = valueLayer.position.y
+                let timing = CAMediaTimingFunction(name: .easeOut)
+
+                let outMove = CABasicAnimation(keyPath: "position.y")
+                outMove.fromValue = baseY
+                outMove.toValue = baseY - offset
+                let outFade = CABasicAnimation(keyPath: "opacity")
+                outFade.fromValue = 0.85
+                outFade.toValue = 0.0
+                let outGroup = CAAnimationGroup()
+                outGroup.animations = [outMove, outFade]
+                outGroup.duration = 0.24
+                outGroup.timingFunction = timing
+                outgoingValueLayer.add(outGroup, forKey: "aether.rollOut")
+
+                let inMove = CABasicAnimation(keyPath: "position.y")
+                inMove.fromValue = baseY + offset
+                inMove.toValue = baseY
+                let inFade = CABasicAnimation(keyPath: "opacity")
+                inFade.fromValue = 0.0
+                inFade.toValue = 1.0
+                let inGroup = CAAnimationGroup()
+                inGroup.animations = [inMove, inFade]
+                inGroup.duration = 0.26
+                inGroup.timingFunction = timing
+                valueLayer.add(inGroup, forKey: "aether.rollIn")
+            }
+
+            if unitChanged {
+                unitLayer.removeAnimation(forKey: "aether.unitFade")
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0.35
+                fade.toValue = 1.0
+                fade.duration = 0.22
+                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                unitLayer.add(fade, forKey: "aether.unitFade")
+            }
+        }
+    }
+}
+
+// MARK: - Zero-Layout-Overhead CoreAnimation Continuous Flowing Traffic Waveform
 
 struct TrafficSparklineCanvas: View {
     let points: [SpeedPoint]
@@ -295,167 +526,389 @@ struct TrafficSparklineCanvas: View {
     var height: CGFloat = 54
     var windowDuration: TimeInterval = 32.0
 
-    @State private var animator = SparklineAnimator()
-
-    private let leadDelay: TimeInterval = 1.20
-
     var body: some View {
-        TimelineView(.animation(paused: !isActive)) { timeline in
-            Canvas { ctx, size in
-                drawWaveform(in: &ctx, size: size, now: timeline.date)
-            }
-        }
-        .frame(height: height)
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .black, location: 0.035),
-                    .init(color: .black, location: 1.0)
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
+        CALayerSparklineView(
+            points: points,
+            isActive: isActive,
+            windowDuration: windowDuration
         )
+        .frame(height: height)
+    }
+}
+
+/// Hardware-accelerated CoreAnimation waveform view.
+/// Directly updates `CAShapeLayer.path` inside `CATransaction` (no SwiftUI `TimelineView`,
+/// no `CGDrawingLayer` software rasterization, no `NSHostingView.layout()` per frame).
+private struct CALayerSparklineView: NSViewRepresentable {
+    let points: [SpeedPoint]
+    let isActive: Bool
+    let windowDuration: TimeInterval
+
+    func makeNSView(context: Context) -> SparklineHostView {
+        SparklineHostView()
     }
 
-    private func drawWaveform(in ctx: inout GraphicsContext, size: CGSize, now: Date) {
-        let w = size.width
-        let h = size.height
-        guard w > 4, h > 4 else { return }
+    func updateNSView(_ nsView: SparklineHostView, context: Context) {
+        nsView.update(points: points, isActive: isActive, windowDuration: windowDuration)
+    }
 
-        let frame = animator.step(
-            now: now,
-            points: points,
-            windowDuration: windowDuration,
-            leadDelay: leadDelay
-        )
-        let tLeft = frame.tLeft
-        let tRight = frame.tRight
-        let maxVal = max(1024.0, frame.maxVal)
+    static func dismantleNSView(_ nsView: SparklineHostView, coordinator: ()) {
+        nsView.stopTimer()
+    }
 
-        let midLine = Path { p in
-            p.move(to: CGPoint(x: 0, y: h * 0.5))
-            p.addLine(to: CGPoint(x: w, y: h * 0.5))
+    final class SparklineHostView: NSView {
+        private let contentLayer = CALayer()
+        private let leftFadeMask = CAGradientLayer()
+        private let midLineLayer = CAShapeLayer()
+        private let downFillGradient = CAGradientLayer()
+        private let downFillMask = CAShapeLayer()
+        private let downStrokeLayer = CAShapeLayer()
+        private let upStrokeLayer = CAShapeLayer()
+
+        private var points: [SpeedPoint] = []
+        private var isActive: Bool = false
+        private var windowDuration: TimeInterval = 32.0
+        private let leadDelay: TimeInterval = 1.20
+
+        private var renderTime: TimeInterval?
+        private var lastFrameTime: TimeInterval?
+        private var displayedMaxVal: Double = 1024.0 * 1.18
+        private var hasInitializedMax: Bool = false
+        nonisolated(unsafe) private var frameTimer: Timer?
+
+        override var isFlipped: Bool { true }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            setupLayers()
         }
-        ctx.stroke(midLine, with: .color(.primary.opacity(0.05)), style: StrokeStyle(lineWidth: 0.6, dash: [3, 4]))
 
-        // Build visible sample slice with 1 off-screen anchor on each side for zero edge pops
-        var visible: [(t: TimeInterval, down: Double, up: Double)] = []
-        visible.reserveCapacity(points.count + 4)
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
 
-        var validStart = 0
-        if points.count >= 2 {
-            for i in stride(from: points.count - 1, through: 1, by: -1) {
-                if points[i].timestamp.timeIntervalSince(points[i - 1].timestamp) > 4.0 {
-                    validStart = i
-                    break
-                }
+        deinit {
+            frameTimer?.invalidate()
+            frameTimer = nil
+        }
+
+        func stopTimer() {
+            frameTimer?.invalidate()
+            frameTimer = nil
+            lastFrameTime = nil
+        }
+
+        private func setupLayers() {
+            guard let root = layer else { return }
+            root.masksToBounds = true
+
+            contentLayer.masksToBounds = true
+            root.addSublayer(contentLayer)
+
+            // Subtle left-edge dissolve mask composited directly on GPU
+            leftFadeMask.startPoint = CGPoint(x: 0, y: 0.5)
+            leftFadeMask.endPoint = CGPoint(x: 1, y: 0.5)
+            leftFadeMask.colors = [
+                NSColor.clear.cgColor,
+                NSColor.black.cgColor,
+                NSColor.black.cgColor
+            ]
+            leftFadeMask.locations = [0.0, 0.035, 1.0]
+            contentLayer.mask = leftFadeMask
+
+            midLineLayer.fillColor = nil
+            midLineLayer.lineWidth = 0.6
+            midLineLayer.lineDashPattern = [3, 4]
+            contentLayer.addSublayer(midLineLayer)
+
+            downFillGradient.startPoint = CGPoint(x: 0.5, y: 0)
+            downFillGradient.endPoint = CGPoint(x: 0.5, y: 1)
+            downFillGradient.mask = downFillMask
+            contentLayer.addSublayer(downFillGradient)
+
+            downStrokeLayer.fillColor = nil
+            downStrokeLayer.lineWidth = 1.75
+            downStrokeLayer.lineCap = .round
+            downStrokeLayer.lineJoin = .round
+            contentLayer.addSublayer(downStrokeLayer)
+
+            upStrokeLayer.fillColor = nil
+            upStrokeLayer.lineWidth = 1.25
+            upStrokeLayer.lineCap = .round
+            upStrokeLayer.lineJoin = .round
+            contentLayer.addSublayer(upStrokeLayer)
+
+            applyThemeColors()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyThemeColors()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncTimerState()
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            contentLayer.frame = bounds
+            leftFadeMask.frame = bounds
+            downFillGradient.frame = bounds
+            downFillMask.frame = bounds
+            downStrokeLayer.frame = bounds
+            upStrokeLayer.frame = bounds
+            midLineLayer.frame = bounds
+
+            let midPath = CGMutablePath()
+            midPath.move(to: CGPoint(x: 0, y: bounds.height * 0.5))
+            midPath.addLine(to: CGPoint(x: bounds.width, y: bounds.height * 0.5))
+            midLineLayer.path = midPath
+            CATransaction.commit()
+
+            renderFrame(now: Date())
+        }
+
+        private func applyThemeColors() {
+            let emerald = NSColor(AetherTheme.emerald)
+            let sky = NSColor(AetherTheme.sky)
+            let midColor = NSColor.labelColor.withAlphaComponent(0.06)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            midLineLayer.strokeColor = midColor.cgColor
+            downStrokeLayer.strokeColor = emerald.cgColor
+            upStrokeLayer.strokeColor = sky.withAlphaComponent(0.75).cgColor
+            downFillGradient.colors = [
+                emerald.withAlphaComponent(0.24).cgColor,
+                emerald.withAlphaComponent(0.01).cgColor
+            ]
+            CATransaction.commit()
+        }
+
+        func update(points: [SpeedPoint], isActive: Bool, windowDuration: TimeInterval) {
+            let pointsChanged = (self.points.count != points.count)
+                || (self.points.last?.id != points.last?.id)
+            let activeChanged = (self.isActive != isActive)
+            let windowChanged = (self.windowDuration != windowDuration)
+
+            self.points = points
+            self.isActive = isActive
+            self.windowDuration = windowDuration
+
+            if pointsChanged || activeChanged || windowChanged {
+                renderFrame(now: Date())
+                syncTimerState()
             }
         }
 
-        let activeSlice = points[validStart...]
-        if !activeSlice.isEmpty {
-            var startIdx = activeSlice.startIndex
-            for idx in activeSlice.indices {
-                if activeSlice[idx].timestamp.timeIntervalSinceReferenceDate <= tLeft {
-                    startIdx = idx
-                } else {
-                    break
-                }
-            }
+        /// True when all buffered samples are flat 0 and Y-axis auto-scale has settled to floor,
+        /// allowing the timer to sleep at 0% CPU until new non-zero traffic arrives.
+        private var isVisuallyIdle: Bool {
+            let floorMax = 1024.0 * 1.18
+            guard abs(displayedMaxVal - floorMax) < 8.0 else { return false }
+            return points.allSatisfy { $0.down <= 0.01 && $0.up <= 0.01 }
+        }
 
-            var endIdx = activeSlice.endIndex - 1
-            for idx in activeSlice.indices {
-                if activeSlice[idx].timestamp.timeIntervalSinceReferenceDate >= tRight {
-                    endIdx = idx
-                    break
-                }
-            }
-
-            if startIdx <= endIdx {
-                let firstTs = activeSlice[startIdx].timestamp.timeIntervalSinceReferenceDate
-                if firstTs > tLeft {
-                    let leadZeroTs = firstTs - 1.0
-                    if leadZeroTs > tLeft {
-                        visible.append((tLeft, 0, 0))
+        private func syncTimerState() {
+            let shouldRun = isActive && window != nil && !isVisuallyIdle
+            if shouldRun {
+                if frameTimer == nil {
+                    lastFrameTime = nil
+                    // 30fps CoreAnimation path updates look silky smooth for a 32s chart (~10px/s)
+                    // while keeping CPU < 1% and zero SwiftUI layout churn.
+                    let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.tick()
+                        }
                     }
-                    visible.append((leadZeroTs, 0, 0))
+                    timer.tolerance = 0.005
+                    RunLoop.main.add(timer, forMode: .common)
+                    frameTimer = timer
+                }
+            } else {
+                frameTimer?.invalidate()
+                frameTimer = nil
+                lastFrameTime = nil
+            }
+        }
+
+        private func tick() {
+            guard isActive, window != nil else {
+                syncTimerState()
+                return
+            }
+            renderFrame(now: Date())
+            if isVisuallyIdle {
+                syncTimerState()
+            }
+        }
+
+        private func renderFrame(now: Date) {
+            let w = bounds.width
+            let h = bounds.height
+            guard w > 4, h > 4 else { return }
+
+            let nowSec = now.timeIntervalSinceReferenceDate
+            let rawDt = lastFrameTime.map { nowSec - $0 } ?? (1.0 / 30.0)
+            lastFrameTime = nowSec
+            let dt = min(max(rawDt, 0.0), 0.1)
+
+            // Phase-locked monotonic right-edge playback time (~1.20s behind wall clock so incoming
+            // 1Hz samples are already buffered ahead of x = w, yielding continuous flow with zero pops).
+            let desiredTime: TimeInterval
+            if let latest = points.last?.timestamp.timeIntervalSinceReferenceDate {
+                desiredTime = min(nowSec - leadDelay, latest)
+            } else {
+                desiredTime = nowSec - leadDelay
+            }
+
+            let currentRenderTime: TimeInterval
+            if let prev = renderTime {
+                let diff = desiredTime - prev
+                if abs(diff) > 3.0 {
+                    currentRenderTime = desiredTime
+                } else if diff > 0 {
+                    let advance = dt + (diff - dt) * (1.0 - exp(-dt * 6.0))
+                    currentRenderTime = min(desiredTime, prev + max(0.0, advance))
+                } else {
+                    currentRenderTime = prev
+                }
+            } else {
+                currentRenderTime = desiredTime
+            }
+            renderTime = currentRenderTime
+
+            let tRight = currentRenderTime
+            let tLeft = tRight - windowDuration
+
+            // Smooth exponential Y-axis auto-scale
+            var visiblePeak: Double = 0
+            for pt in points {
+                let ts = pt.timestamp.timeIntervalSinceReferenceDate
+                if ts >= tLeft - 0.5 && ts <= tRight + 0.8 {
+                    visiblePeak = max(visiblePeak, max(pt.down, pt.up))
+                }
+            }
+            let targetMax = max(1024.0, visiblePeak) * 1.18
+            if !hasInitializedMax {
+                displayedMaxVal = targetMax
+                hasInitializedMax = true
+            } else {
+                let rate = targetMax > displayedMaxVal ? 9.0 : 2.8
+                let alpha = 1.0 - exp(-dt * rate)
+                displayedMaxVal += (targetMax - displayedMaxVal) * alpha
+            }
+            let maxVal = max(1024.0, displayedMaxVal)
+
+            // Collect visible samples plus 1 off-screen anchor on each side
+            var visible: [(t: TimeInterval, down: Double, up: Double)] = []
+            visible.reserveCapacity(points.count + 4)
+
+            var validStart = 0
+            if points.count >= 2 {
+                for i in stride(from: points.count - 1, through: 1, by: -1) {
+                    if points[i].timestamp.timeIntervalSince(points[i - 1].timestamp) > 4.0 {
+                        validStart = i
+                        break
+                    }
+                }
+            }
+
+            let activeSlice = points[validStart...]
+            if !activeSlice.isEmpty {
+                var startIdx = activeSlice.startIndex
+                for idx in activeSlice.indices {
+                    if activeSlice[idx].timestamp.timeIntervalSinceReferenceDate <= tLeft {
+                        startIdx = idx
+                    } else {
+                        break
+                    }
                 }
 
-                for idx in startIdx...endIdx {
-                    let p = activeSlice[idx]
-                    visible.append((p.timestamp.timeIntervalSinceReferenceDate, p.down, p.up))
+                var endIdx = activeSlice.endIndex - 1
+                for idx in activeSlice.indices {
+                    if activeSlice[idx].timestamp.timeIntervalSinceReferenceDate >= tRight {
+                        endIdx = idx
+                        break
+                    }
                 }
 
-                if let last = visible.last, last.t < tRight {
-                    visible.append((tRight, last.down, last.up))
+                if startIdx <= endIdx {
+                    let firstTs = activeSlice[startIdx].timestamp.timeIntervalSinceReferenceDate
+                    if firstTs > tLeft {
+                        let leadZeroTs = firstTs - 1.0
+                        if leadZeroTs > tLeft {
+                            visible.append((tLeft, 0, 0))
+                        }
+                        visible.append((leadZeroTs, 0, 0))
+                    }
+
+                    for idx in startIdx...endIdx {
+                        let p = activeSlice[idx]
+                        visible.append((p.timestamp.timeIntervalSinceReferenceDate, p.down, p.up))
+                    }
+
+                    if let last = visible.last, last.t < tRight {
+                        visible.append((tRight, last.down, last.up))
+                    }
                 }
             }
-        }
 
-        if visible.count < 2 {
-            visible = [(tLeft, 0, 0), (tRight, 0, 0)]
-        }
-
-        let topPad: CGFloat = 4
-        let bottomPad: CGFloat = 3
-        let usableH = max(1, h - topPad - bottomPad)
-
-        func coords(for selector: ((t: TimeInterval, down: Double, up: Double)) -> Double) -> [CGPoint] {
-            visible.map { sample in
-                let x = w * CGFloat((sample.t - tLeft) / windowDuration)
-                let ratio = min(1.0, max(0.0, selector(sample) / maxVal))
-                let y = h - bottomPad - CGFloat(ratio) * usableH
-                return CGPoint(x: x, y: y)
+            if visible.count < 2 {
+                visible = [(tLeft, 0, 0), (tRight, 0, 0)]
             }
-        }
 
-        func smoothPath(from pts: [CGPoint]) -> Path {
-            var path = Path()
-            guard let first = pts.first else { return path }
-            path.move(to: first)
-            if pts.count == 2 {
-                path.addLine(to: pts[1])
-                return path
+            let topPad: CGFloat = 4
+            let bottomPad: CGFloat = 3
+            let usableH = max(1, h - topPad - bottomPad)
+
+            func buildSmoothCGPath(selector: ((t: TimeInterval, down: Double, up: Double)) -> Double) -> (stroke: CGMutablePath, first: CGPoint, last: CGPoint) {
+                let path = CGMutablePath()
+                var firstPt = CGPoint(x: 0, y: h - bottomPad)
+                var prevPt = firstPt
+
+                for (i, sample) in visible.enumerated() {
+                    let x = w * CGFloat((sample.t - tLeft) / windowDuration)
+                    let ratio = min(1.0, max(0.0, selector(sample) / maxVal))
+                    let y = h - bottomPad - CGFloat(ratio) * usableH
+                    let pt = CGPoint(x: x, y: y)
+                    if i == 0 {
+                        path.move(to: pt)
+                        firstPt = pt
+                    } else if visible.count == 2 {
+                        path.addLine(to: pt)
+                    } else {
+                        let midX = (prevPt.x + pt.x) * 0.5
+                        path.addCurve(
+                            to: pt,
+                            control1: CGPoint(x: midX, y: prevPt.y),
+                            control2: CGPoint(x: midX, y: pt.y)
+                        )
+                    }
+                    prevPt = pt
+                }
+                return (path, firstPt, prevPt)
             }
-            for i in 1..<pts.count {
-                let prev = pts[i - 1]
-                let curr = pts[i]
-                let midX = (prev.x + curr.x) * 0.5
-                path.addCurve(
-                    to: curr,
-                    control1: CGPoint(x: midX, y: prev.y),
-                    control2: CGPoint(x: midX, y: curr.y)
-                )
-            }
-            return path
-        }
 
-        ctx.clip(to: Path(CGRect(origin: .zero, size: size)))
-
-        let downPts = coords { $0.down }
-        let downLine = smoothPath(from: downPts)
-
-        var fillPath = downLine
-        if let last = downPts.last, let first = downPts.first {
-            fillPath.addLine(to: CGPoint(x: last.x, y: h))
-            fillPath.addLine(to: CGPoint(x: first.x, y: h))
+            let down = buildSmoothCGPath { $0.down }
+            let fillPath = down.stroke.mutableCopy() ?? CGMutablePath()
+            fillPath.addLine(to: CGPoint(x: down.last.x, y: h))
+            fillPath.addLine(to: CGPoint(x: down.first.x, y: h))
             fillPath.closeSubpath()
-        }
-        ctx.fill(
-            fillPath,
-            with: .linearGradient(
-                Gradient(colors: [AetherTheme.emerald.opacity(0.24), AetherTheme.emerald.opacity(0.01)]),
-                startPoint: CGPoint(x: 0, y: 0),
-                endPoint: CGPoint(x: 0, y: h)
-            )
-        )
-        ctx.stroke(downLine, with: .color(AetherTheme.emerald), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
 
-        let upPts = coords { $0.up }
-        let upLine = smoothPath(from: upPts)
-        ctx.stroke(upLine, with: .color(AetherTheme.sky.opacity(0.75)), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            let up = buildSmoothCGPath { $0.up }
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            downStrokeLayer.path = down.stroke
+            downFillMask.path = fillPath
+            upStrokeLayer.path = up.stroke
+            CATransaction.commit()
+        }
     }
 }
 
@@ -475,7 +928,6 @@ struct DelayBadge: View {
                 Text("\(delay) ms")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(AetherTheme.delayColor(delay))
-                    .contentTransition(.numericText())
             } else {
                 Text("—")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))

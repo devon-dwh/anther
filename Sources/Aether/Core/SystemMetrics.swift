@@ -17,8 +17,13 @@ enum SystemMetrics {
         return Double(info.phys_footprint) / (1024.0 * 1024.0)
     }
 
-    /// Detects active primary network service name (usually "Wi-Fi").
+    /// Detects the active default-route physical network service (Ethernet, USB-C LAN, Wi-Fi, etc.)
+    /// via `/sbin/route -n get default` + `networksetup -listnetworkserviceorder`, falling back to Wi-Fi.
     static func primaryNetworkService() -> String {
+        if let activeIface = defaultRouteInterface(),
+           let matched = networkServiceName(forDevice: activeIface) {
+            return matched
+        }
         guard let output = try? ProcessRunner.runSync(
             executable: "/usr/sbin/networksetup",
             arguments: ["-listallnetworkservices"]
@@ -30,6 +35,49 @@ enum SystemMetrics {
             .filter { !$0.isEmpty && !$0.hasPrefix("An asterisk") && !$0.hasPrefix("*") }
         if lines.contains("Wi-Fi") { return "Wi-Fi" }
         return lines.first ?? "Wi-Fi"
+    }
+
+    private static func defaultRouteInterface() -> String? {
+        guard let out = try? ProcessRunner.runSync(
+            executable: "/sbin/route",
+            arguments: ["-n", "get", "default"]
+        ), out.status == 0 else {
+            return nil
+        }
+        for line in out.stdout.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("interface:") {
+                let iface = trimmed.dropFirst("interface:".count).trimmingCharacters(in: .whitespaces)
+                if !iface.isEmpty && !iface.hasPrefix("utun") {
+                    return iface
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func networkServiceName(forDevice device: String) -> String? {
+        guard let out = try? ProcessRunner.runSync(
+            executable: "/usr/sbin/networksetup",
+            arguments: ["-listnetworkserviceorder"]
+        ), out.status == 0 else {
+            return nil
+        }
+        var currentService: String?
+        let needle = "Device: \(device))"
+        for rawLine in out.stdout.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("("), let closeIdx = line.firstIndex(of: ")") {
+                let prefix = line[line.index(after: line.startIndex)..<closeIdx]
+                if Int(prefix) != nil {
+                    let name = line[line.index(after: closeIdx)...].trimmingCharacters(in: .whitespaces)
+                    currentService = name.isEmpty ? nil : name
+                } else if line.contains(needle), let svc = currentService {
+                    return svc
+                }
+            }
+        }
+        return nil
     }
 
     /// Enables or disables macOS HTTP/HTTPS/SOCKS system proxy synchronously (safe for applicationWillTerminate).
@@ -53,10 +101,13 @@ enum SystemMetrics {
     }
 
     /// Enables or disables macOS HTTP/HTTPS/SOCKS system proxy off the main thread.
-    static func setSystemProxyAsync(enabled: Bool, port: Int) async {
-        await Task.detached(priority: .userInitiated) {
-            setSystemProxy(enabled: enabled, port: port)
-        }.value
+    static func setSystemProxyAsync(enabled: Bool, port: Int, service: String? = nil) async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                setSystemProxy(enabled: enabled, port: port, service: service)
+                continuation.resume()
+            }
+        }
     }
 
     /// Copies shell export command for terminal proxy usage to the macOS clipboard.
@@ -80,5 +131,68 @@ enum SystemMetrics {
         } else {
             try SMAppService.mainApp.unregister()
         }
+    }
+}
+
+/// Real IPv4 / IPv6 CIDR parser & bitmask matcher backed by Darwin `inet_pton`.
+enum CIDRMatcher {
+    static func isValidIPv4(_ ip: String) -> Bool {
+        var addr = in_addr()
+        return ip.withCString { inet_pton(AF_INET, $0, &addr) == 1 }
+    }
+
+    static func isValidIPv6(_ ip: String) -> Bool {
+        var addr = in6_addr()
+        return ip.withCString { inet_pton(AF_INET6, $0, &addr) == 1 }
+    }
+
+    static func isValidCIDR(_ cidr: String) -> Bool {
+        let parts = cidr.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2, let prefix = Int(parts[1]) else { return false }
+        let ip = String(parts[0])
+        if isValidIPv4(ip) { return (0...32).contains(prefix) }
+        if isValidIPv6(ip) { return (0...128).contains(prefix) }
+        return false
+    }
+
+    static func matches(ip: String, cidr: String) -> Bool {
+        let parts = cidr.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2, let prefix = Int(parts[1]) else { return false }
+        let netIP = String(parts[0])
+
+        var ip4 = in_addr()
+        var net4 = in_addr()
+        if ip.withCString({ inet_pton(AF_INET, $0, &ip4) == 1 }),
+           netIP.withCString({ inet_pton(AF_INET, $0, &net4) == 1 }),
+           (0...32).contains(prefix)
+        {
+            if prefix == 0 { return true }
+            let mask: UInt32 = (prefix == 32) ? ~UInt32(0) : (~UInt32(0) << UInt32(32 - prefix))
+            return (UInt32(bigEndian: ip4.s_addr) & mask) == (UInt32(bigEndian: net4.s_addr) & mask)
+        }
+
+        var ip6 = in6_addr()
+        var net6 = in6_addr()
+        if ip.withCString({ inet_pton(AF_INET6, $0, &ip6) == 1 }),
+           netIP.withCString({ inet_pton(AF_INET6, $0, &net6) == 1 }),
+           (0...128).contains(prefix)
+        {
+            let ipBytes = withUnsafeBytes(of: ip6) { Array($0) }
+            let netBytes = withUnsafeBytes(of: net6) { Array($0) }
+            let fullBytes = prefix / 8
+            let remBits = prefix % 8
+            for i in 0..<fullBytes where ipBytes[i] != netBytes[i] {
+                return false
+            }
+            if remBits > 0 {
+                let mask: UInt8 = 0xFF << UInt8(8 - remBits)
+                if (ipBytes[fullBytes] & mask) != (netBytes[fullBytes] & mask) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        return false
     }
 }

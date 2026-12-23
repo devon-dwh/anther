@@ -99,6 +99,7 @@ final class ProxyStore {
     var isDaemonBusy: Bool = false
     var isUpdatingSubscription: Bool = false
     var daemonFeedback: String?
+    var pendingExternalReloadConfirmation: Bool = false
 
     // MARK: - Auto Updater
     let updater = AppUpdaterService()
@@ -107,12 +108,6 @@ final class ProxyStore {
     private var client: MihomoClient?
     private let standaloneManager = StandaloneEngineManager()
     private let daemonManager = DaemonManager()
-    private let probeSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 8
-        cfg.timeoutIntervalForResource = 10
-        return URLSession(configuration: cfg)
-    }()
     private var trafficTask: Task<Void, Never>?
     private var connectionsTask: Task<Void, Never>?
     private var logsTask: Task<Void, Never>?
@@ -157,6 +152,9 @@ final class ProxyStore {
         updater.start()
 
         Task {
+            if standaloneManager.healOrphanSystemProxyIfNeeded() {
+                showToast("已自动清理上次异常退出残留的系统代理")
+            }
             if subscriptions.isEmpty, let imported = await standaloneManager.importActiveRemoteSubscriptionIfAvailable() {
                 subscriptions.append(imported)
                 selectedSubscriptionID = imported.id
@@ -218,7 +216,6 @@ final class ProxyStore {
         updater.stop()
         stopLiveStreams()
         stopLogStream()
-        probeSession.invalidateAndCancel()
         if let s = sleepObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(s)
             sleepObserver = nil
@@ -470,34 +467,38 @@ final class ProxyStore {
         let maxConcurrency = 6
 
         await withTaskGroup(of: String?.self) { tg in
-            for pName in providers {
-                tg.addTask {
-                    await client.healthcheckProvider(name: pName)
-                    return nil
+            var providerIter = providers.makeIterator()
+            var targetIter = targets.makeIterator()
+            var inFlight = 0
+
+            func enqueueNext() {
+                if let pName = providerIter.next() {
+                    inFlight += 1
+                    tg.addTask {
+                        await client.healthcheckProvider(name: pName)
+                        return nil
+                    }
+                } else if let next = targetIter.next() {
+                    inFlight += 1
+                    tg.addTask {
+                        _ = try? await client.testDelay(node: next)
+                        return next
+                    }
                 }
             }
 
-            var iterator = targets.makeIterator()
-            var inFlight = 0
-
-            while inFlight < maxConcurrency, let next = iterator.next() {
-                inFlight += 1
-                tg.addTask {
-                    _ = try? await client.testDelay(node: next)
-                    return next
-                }
+            while inFlight < maxConcurrency {
+                let before = inFlight
+                enqueueNext()
+                if inFlight == before { break }
             }
 
             for await finished in tg {
+                inFlight = max(0, inFlight - 1)
                 if let node = finished {
                     testingNodes.remove(node)
-                    if let next = iterator.next() {
-                        tg.addTask {
-                            _ = try? await client.testDelay(node: next)
-                            return next
-                        }
-                    }
                 }
+                enqueueNext()
             }
         }
         await refreshCoreSnapshot()
@@ -553,7 +554,7 @@ final class ProxyStore {
     // MARK: - Custom AI Rules & Visual Policy Management
 
     /// Sanitizes and validates user-entered custom rule values so invalid characters never break Mihomo YAML.
-    private static func sanitizeRuleValue(_ raw: String, type: CustomRuleMatchType) -> String? {
+    static func sanitizeRuleValue(_ raw: String, type: CustomRuleMatchType) -> String? {
         var value = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "\r", with: "")
@@ -576,17 +577,11 @@ final class ProxyStore {
 
         case .ipCIDR:
             if !value.contains("/") {
-                // Auto-complete bare IPv4 address as /32
-                let parts = value.split(separator: ".")
-                if parts.count == 4, parts.allSatisfy({ if let n = Int($0) { return (0...255).contains(n) } else { return false } }) {
-                    return "\(value)/32"
-                }
+                if CIDRMatcher.isValidIPv4(value) { return "\(value)/32" }
+                if CIDRMatcher.isValidIPv6(value) { return "\(value)/128" }
                 return nil
             }
-            let comps = value.split(separator: "/", maxSplits: 1)
-            guard comps.count == 2, let prefix = Int(comps[1]), (0...128).contains(prefix), !comps[0].contains(" ") else {
-                return nil
-            }
+            guard CIDRMatcher.isValidCIDR(value) else { return nil }
             return value
 
         case .domainKeyword, .processName:
@@ -688,7 +683,7 @@ final class ProxyStore {
             case .domain: hit = (q == v)
             case .domainSuffix: hit = (q == v || q.hasSuffix("." + v))
             case .domainKeyword: hit = q.contains(v)
-            case .ipCIDR: hit = (q == v || q.hasPrefix(v.split(separator: "/").first.map(String.init) ?? v))
+            case .ipCIDR: hit = (q == v || CIDRMatcher.matches(ip: q, cidr: v))
             case .processName: hit = (q == v)
             }
             if hit {
@@ -710,6 +705,7 @@ final class ProxyStore {
             case "DOMAIN": hit = (q == p)
             case "DOMAINSUFFIX": hit = (q == p || q.hasSuffix("." + p))
             case "DOMAINKEYWORD": hit = q.contains(p)
+            case "IPCIDR", "IPCIDR6": hit = (q == p || CIDRMatcher.matches(ip: q, cidr: p))
             case "PROCESSNAME": hit = (q == p)
             default: hit = false
             }
@@ -776,13 +772,46 @@ final class ProxyStore {
         return false
     }
 
+    /// True when connected with an AI channel active, yet the selected node does not appear to be a US/residential node.
+    var aiChannelIsResidentialWarning: Bool {
+        guard isConnected, proxyMode != .direct, aiChannelGroupNode != nil else { return false }
+        if let report = purityReport {
+            return report.countryCode.uppercased() != "US"
+        }
+        let leaf = aiChannelLeafName
+        guard !leaf.isEmpty, leaf != "未选择" else { return false }
+        let keywords = ["家宽", "住宅", "ISP", "Static", "静态", "美国", "US", "🇺🇸", "America"]
+        return !keywords.contains { leaf.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// Creates a probe URLSession that explicitly binds `127.0.0.1:<mixedPort>` in non-TUN modes
+    /// so exit purity checks always measure the real proxy exit rather than local ISP broadband.
+    private func makeProbeSession() -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8
+        cfg.timeoutIntervalForResource = 10
+        if isConnected && !isTunEnabled && proxyMode != .direct {
+            let port = runtimeConfig?.mixedPort ?? StandaloneEngineManager.defaultMixedPort
+            cfg.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: true,
+                kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPPort as String: port,
+                kCFNetworkProxiesHTTPSEnable as String: true,
+                kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPSPort as String: port
+            ]
+        }
+        return URLSession(configuration: cfg)
+    }
+
     func checkExitPurity(includeMatrix: Bool = false) async {
         guard !isCheckingPurity else { return }
         isCheckingPurity = true
         purityError = nil
         defer { isCheckingPurity = false }
 
-        let session = self.probeSession
+        let session = makeProbeSession()
+        defer { session.finishTasksAndInvalidate() }
         let start = Date()
 
         func fetchTrace(_ urlString: String) async -> (ip: String, colo: String, ms: Int)? {
@@ -858,7 +887,8 @@ final class ProxyStore {
         isCheckingMatrix = true
         defer { isCheckingMatrix = false }
 
-        let session = self.probeSession
+        let session = makeProbeSession()
+        defer { session.finishTasksAndInvalidate() }
         let targets: [(id: String, name: String, url: String)] = [
             ("claude", "Claude", "https://claude.ai/cdn-cgi/trace"),
             ("openai", "OpenAI", "https://chatgpt.com/cdn-cgi/trace"),
@@ -1129,9 +1159,18 @@ final class ProxyStore {
         }
     }
 
+    func confirmExternalDualChannelHotReload() async {
+        pendingExternalReloadConfirmation = false
+        await applyDualChannelHotReload(confirmedExternal: true)
+    }
+
+    func cancelExternalDualChannelHotReload() {
+        pendingExternalReloadConfirmation = false
+    }
+
     /// Hot-applies the Dual-Channel config (with custom rules) to the currently connected core,
     /// AND persists it to disk so reboots keep the updated subscription & rules.
-    func applyDualChannelHotReload() async {
+    func applyDualChannelHotReload(confirmedExternal: Bool = false) async {
         guard !isDaemonBusy else { return }
         guard let client else { return }
         guard let sourcePath = locateSourceSubscriptionPath() else {
@@ -1139,11 +1178,29 @@ final class ProxyStore {
             showToast("未找到源订阅文件，请先添加订阅", isError: true)
             return
         }
+
+        // Guard against silent destructive overwrite of an external Clash Verge / Mihomo core
+        let isExternalCore = !isUsingAetherDaemon && !isUsingStandaloneEngine
+        if isExternalCore && !confirmedExternal {
+            pendingExternalReloadConfirmation = true
+            return
+        }
+
         isDaemonBusy = true
         daemonFeedback = nil
         defer { isDaemonBusy = false }
 
         do {
+            // Back up current external runtime config snapshot before overwriting
+            if isExternalCore, let existing = try? await client.fetchConfigs(),
+               let snapData = try? JSONEncoder().encode(existing) {
+                let backupDir = standaloneManager.appSupportDir.appendingPathComponent("backups", isDirectory: true)
+                try? FileManager.default.createDirectory(at: backupDir, withIntermediateDirectories: true)
+                let stamp = Int(Date().timeIntervalSince1970)
+                let backupFile = backupDir.appendingPathComponent("external-config-\(stamp).json")
+                try? snapData.write(to: backupFile, options: .atomic)
+            }
+
             let sock: String
             if case .unixSocket(let s) = client.endpoint { sock = s } else { sock = DaemonManager.daemonSocketPath }
             let shouldEnableTun = !isUsingStandaloneEngine
@@ -1163,7 +1220,12 @@ final class ProxyStore {
             committedCustomRules = customRules
             committedRulePolicy = rulePolicy
 
-            try? await client.closeAllConnections()
+            // Only close non-DIRECT proxy sessions so domestic/LAN/SSH DIRECT connections aren't disrupted
+            if let snap = try? await client.fetchConnections() {
+                for conn in (snap.connections ?? []) where conn.chains.first != "DIRECT" {
+                    try? await client.closeConnection(id: conn.id)
+                }
+            }
             // Restart live streams cleanly because core reload resets long-lived sockets
             if hasVisibleSurface {
                 stopLiveStreams()

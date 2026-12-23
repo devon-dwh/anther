@@ -74,16 +74,26 @@ struct OverviewTabView: View {
     // MARK: - Channel 1: Antigravity & AI Residential Channel
 
     private var antigravityAIChannelCard: some View {
-        AetherCard(padding: 16, cornerRadius: 18, accentTint: store.hasPurityAlert ? AetherTheme.coral : AetherTheme.emerald) {
+        let isWarn = store.aiChannelIsResidentialWarning && !store.hasPurityAlert
+        let accent: Color = store.hasPurityAlert ? AetherTheme.coral : (isWarn ? AetherTheme.amber : AetherTheme.emerald)
+        return AetherCard(padding: 16, cornerRadius: 18, accentTint: accent) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     BreathingOrb(
                         isActive: store.isConnected && store.isMainWindowVisible,
-                        color: store.hasPurityAlert ? AetherTheme.coral : AetherTheme.emerald,
+                        color: accent,
                         size: 8
                     )
                     Text("反重力 · AI")
                         .font(.system(size: 14, weight: .semibold))
+                    if isWarn {
+                        Text("非美区/家宽")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(AetherTheme.amber)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(AetherTheme.amber.opacity(0.15)))
+                    }
                     Spacer()
                     DelayBadge(delay: store.aiChannelDelay, isTesting: store.isTestingGroup)
                 }
@@ -311,15 +321,12 @@ struct OverviewTabView: View {
                     Text("流量")
                         .font(.system(size: 13.5, weight: .semibold))
                     Spacer()
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text("\(store.connections.count)")
-                            .contentTransition(.numericText(value: Double(store.connections.count)))
-                            .animation(.smooth(duration: 0.40), value: store.connections.count)
-                        Text("连接")
-                    }
-                    .font(.system(size: 11, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    SmoothCountText(
+                        count: store.connections.count,
+                        unit: "连接",
+                        fontSize: 11,
+                        alignment: .trailing
+                    )
                 }
 
                 HStack(spacing: 16) {

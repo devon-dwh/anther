@@ -2,24 +2,53 @@ import Foundation
 
 /// Manages Aether's own standalone Mihomo engine when running independently of Clash Verge.
 final class StandaloneEngineManager: @unchecked Sendable {
-    static let socketPath = "/tmp/aether-mihomo.sock"
+    static var socketPath: String {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("Aether/run/mihomo.sock").path
+    }
     static let defaultMixedPort = 7890
+    static let maxSubscriptionBytes = 10 * 1024 * 1024 // 10 MB safety cap
 
     let appSupportDir: URL
     let profilesDir: URL
     let runtimeDir: URL
+    let runDir: URL
 
     private var process: Process?
     private var activeMixedPort: Int = defaultMixedPort
+    private var activeNetworkService: String?
     private let lock = NSLock()
+
+    private static let appliedProxyPortKey = "aether.standaloneProxyAppliedPort"
+    private static let appliedProxyServiceKey = "aether.standaloneProxyAppliedService"
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         self.appSupportDir = base.appendingPathComponent("Aether", isDirectory: true)
         self.profilesDir = appSupportDir.appendingPathComponent("profiles", isDirectory: true)
         self.runtimeDir = appSupportDir.appendingPathComponent("runtime", isDirectory: true)
+        self.runDir = appSupportDir.appendingPathComponent("run", isDirectory: true)
         try? FileManager.default.createDirectory(at: profilesDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: runDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runDir.path)
+    }
+
+    /// Detects and clears orphaned macOS system proxy left behind if a previous Standalone session crashed (`kill -9`).
+    @discardableResult
+    func healOrphanSystemProxyIfNeeded() -> Bool {
+        let ud = UserDefaults.standard
+        let stalePort = ud.integer(forKey: Self.appliedProxyPortKey)
+        guard stalePort > 0, !isRunning else { return false }
+        let staleService = ud.string(forKey: Self.appliedProxyServiceKey)
+        SystemMetrics.setSystemProxy(enabled: false, port: stalePort, service: staleService)
+        ud.removeObject(forKey: Self.appliedProxyPortKey)
+        ud.removeObject(forKey: Self.appliedProxyServiceKey)
+        return true
     }
 
     /// Finds an available Mihomo core binary (bundled inside Aether.app/Contents/Helpers, Homebrew, or Clash Verge).
@@ -51,8 +80,8 @@ final class StandaloneEngineManager: @unchecked Sendable {
         let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmedURL),
               let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            throw NSError(domain: "Aether", code: 1, userInfo: [NSLocalizedDescriptionKey: "订阅链接格式无效（需要 http/https）"])
+              scheme == "https" else {
+            throw NSError(domain: "Aether", code: 1, userInfo: [NSLocalizedDescriptionKey: "为防止订阅被中间人劫持，仅支持 https:// 加密订阅链接"])
         }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("clash.meta/v1.19", forHTTPHeaderField: "User-Agent")
@@ -77,6 +106,9 @@ final class StandaloneEngineManager: @unchecked Sendable {
         }
         guard !data.isEmpty else {
             throw NSError(domain: "Aether", code: 2, userInfo: [NSLocalizedDescriptionKey: "订阅返回内容为空"])
+        }
+        guard data.count <= Self.maxSubscriptionBytes else {
+            throw NSError(domain: "Aether", code: 413, userInfo: [NSLocalizedDescriptionKey: "订阅文件超过 10 MB 安全上限，已拒绝写入"])
         }
         let id = existingID ?? UUID()
         let fileURL = profilesDir.appendingPathComponent("\(id.uuidString).yaml")
@@ -122,7 +154,11 @@ final class StandaloneEngineManager: @unchecked Sendable {
         let ruby = #"""
 require 'yaml'
 require 'json'
-p = YAML.load_file(ARGV[0]) || {}
+require 'date'
+require 'time'
+raw = File.read(ARGV[0], encoding: 'UTF-8')
+p = YAML.safe_load(raw, permitted_classes: [Symbol, Date, Time], aliases: true)
+exit 1 unless p.is_a?(Hash)
 cur = p["current"]
 item = (p["items"] || []).find { |x| x["uid"] == cur && x["type"] == "remote" }
 item ||= (p["items"] || []).find { |x| x["type"] == "remote" && x["url"] }
@@ -241,6 +277,12 @@ puts JSON.generate({
         try generatedYAML.write(to: runtimeConfigURL, atomically: true, encoding: .utf8)
 
         syncAssetsIfNeeded()
+        try? FileManager.default.createDirectory(
+            at: runDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runDir.path)
         try? FileManager.default.removeItem(atPath: Self.socketPath)
 
         let proc = Process()
@@ -250,25 +292,32 @@ puts JSON.generate({
             "-f", runtimeConfigURL.path,
             "-ext-ctl-unix", Self.socketPath
         ]
+        var env = ProcessInfo.processInfo.environment
+        env["SAFE_PATHS"] = runtimeDir.path
+        proc.environment = env
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         try proc.run()
 
+        let svc = SystemMetrics.primaryNetworkService()
         lock.withLock {
             process = proc
             activeMixedPort = port
+            activeNetworkService = svc
         }
 
         if enableSystemProxy {
-            await SystemMetrics.setSystemProxyAsync(enabled: true, port: port)
+            UserDefaults.standard.set(port, forKey: Self.appliedProxyPortKey)
+            UserDefaults.standard.set(svc, forKey: Self.appliedProxyServiceKey)
+            await SystemMetrics.setSystemProxyAsync(enabled: true, port: port, service: svc)
         }
     }
 
     func stop(restoreSystemProxy: Bool = true) {
-        let (p, port): (Process?, Int) = lock.withLock {
+        let (p, port, svc): (Process?, Int, String?) = lock.withLock {
             let cur = process
             process = nil
-            return (cur, activeMixedPort)
+            return (cur, activeMixedPort, activeNetworkService)
         }
 
         if let p, p.isRunning {
@@ -277,7 +326,9 @@ puts JSON.generate({
         }
         try? FileManager.default.removeItem(atPath: Self.socketPath)
         if restoreSystemProxy {
-            SystemMetrics.setSystemProxy(enabled: false, port: port)
+            SystemMetrics.setSystemProxy(enabled: false, port: port, service: svc)
+            UserDefaults.standard.removeObject(forKey: Self.appliedProxyPortKey)
+            UserDefaults.standard.removeObject(forKey: Self.appliedProxyServiceKey)
         }
     }
 

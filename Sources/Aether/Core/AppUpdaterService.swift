@@ -40,8 +40,7 @@ final class AppUpdaterService {
     nonisolated static let repoName = "anther"
     nonisolated static let trustedRepoPrefixes: [String] = [
         "/devon-dwh/anther/releases",
-        "/devon-dwh/aether/releases",
-        "/16655355004/anther/releases"
+        "/devon-dwh/aether/releases"
     ]
     nonisolated static let latestReleaseAPI = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest")!
     nonisolated static let releasesPageURL = URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases")!
@@ -82,7 +81,7 @@ final class AppUpdaterService {
     @ObservationIgnored private var stagedUpdate: StagedUpdateInfo?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.11"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.12"
     }
 
     var expectedBundleID: String {
@@ -99,13 +98,14 @@ final class AppUpdaterService {
         return nil
     }
 
-    /// 判断当前运行的 `.app` 包是否支持原地原子替换（排除 DMG 只读卷与调试二进制）。
+    /// 判断当前运行的 `.app` 包是否支持原地原子替换（排除 DMG 只读卷、调试二进制与无证书 Ad-hoc 签名）。
     var canSelfReplaceCurrentBundle: Bool {
         let bundlePath = Bundle.main.bundlePath
         guard bundlePath.hasSuffix(".app") else { return false }
         if bundlePath.hasPrefix("/Volumes/") { return false }
         let parentDir = URL(fileURLWithPath: bundlePath).deletingLastPathComponent().path
-        return FileManager.default.isWritableFile(atPath: parentDir)
+        guard FileManager.default.isWritableFile(atPath: parentDir) else { return false }
+        return Self.readSigningTeamID(forAppAt: bundlePath) != nil
     }
 
     init() {
@@ -651,7 +651,7 @@ final class AppUpdaterService {
         return token
     }
 
-    nonisolated private static func verifyCodeSignature(newAppURL: URL, currentAppPath: String) throws {
+    nonisolated static func verifyCodeSignature(newAppURL: URL, currentAppPath: String) throws {
         let verify = try ProcessRunner.runSync(
             executable: "/usr/bin/codesign",
             arguments: ["--verify", "--deep", "--strict", newAppURL.path]
@@ -660,11 +660,11 @@ final class AppUpdaterService {
             throw UpdaterError.invalidCodeSignature
         }
 
-        if let currentTeamID = readSigningTeamID(forAppAt: currentAppPath), !currentTeamID.isEmpty {
-            let newTeamID = readSigningTeamID(forAppAt: newAppURL.path)
-            guard newTeamID == currentTeamID else {
-                throw UpdaterError.invalidCodeSignature
-            }
+        // Strict identity binding: refuse Ad-hoc builds (nil TeamIdentifier) from auto-replacing or stripping Quarantine.
+        guard let currentTeamID = readSigningTeamID(forAppAt: currentAppPath), !currentTeamID.isEmpty,
+              let newTeamID = readSigningTeamID(forAppAt: newAppURL.path), !newTeamID.isEmpty,
+              newTeamID == currentTeamID else {
+            throw UpdaterError.invalidCodeSignature
         }
     }
 

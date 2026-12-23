@@ -16,6 +16,11 @@ let package = Package(
             swiftSettings: [
                 .unsafeFlags(["-parse-as-library"])
             ]
+        ),
+        .testTarget(
+            name: "AetherTests",
+            dependencies: ["Aether"],
+            path: "Tests/AetherTests"
         )
     ]
 )

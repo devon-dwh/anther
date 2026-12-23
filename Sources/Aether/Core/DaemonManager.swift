@@ -32,18 +32,18 @@ final class DaemonManager: Sendable {
         }
     }
 
-    /// Locates the bundled install/uninstall script inside Aether.app/Contents/Resources/scripts or working dir.
+    /// Locates the bundled install/uninstall script inside Aether.app/Contents/Resources/scripts (or dev build root).
     func scriptPath(named name: String) -> String? {
         var candidates: [String] = []
         if let res = Bundle.main.resourcePath {
             candidates.append((res as NSString).appendingPathComponent("scripts/\(name)"))
         }
-        if let execDir = Bundle.main.executableURL?.deletingLastPathComponent() {
-            // Supports running via `swift run` from project root
+        if let execDir = Bundle.main.executableURL?.deletingLastPathComponent(),
+           !Bundle.main.bundlePath.hasSuffix(".app") {
+            // Supports running via `swift run` from project root during local development
             let parent = execDir.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             candidates.append(parent.appendingPathComponent("scripts/\(name)").path)
         }
-        candidates.append(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("scripts/\(name)").path)
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
@@ -71,24 +71,22 @@ final class DaemonManager: Sendable {
     }
 
     private func runWithAdminPrivileges(shellCommand: String) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
-            let escaped = shellCommand
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-            let appleScript = "do shell script \"\(escaped)\" with administrator privileges"
+        let escaped = shellCommand
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let appleScript = "do shell script \"\(escaped)\" with administrator privileges"
 
-            let result = try ProcessRunner.runSync(
-                executable: "/usr/bin/osascript",
-                arguments: ["-e", appleScript]
-            )
-            guard result.status == 0 else {
-                let err = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw NSError(domain: "Aether", code: Int(result.status), userInfo: [
-                    NSLocalizedDescriptionKey: err.isEmpty ? "授权已取消或执行失败" : err
-                ])
-            }
-            return result.stdout
-        }.value
+        let result = try await ProcessRunner.run(
+            executable: "/usr/bin/osascript",
+            arguments: ["-e", appleScript]
+        )
+        guard result.status == 0 else {
+            let err = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "Aether", code: Int(result.status), userInfo: [
+                NSLocalizedDescriptionKey: err.isEmpty ? "授权已取消或执行失败" : err
+            ])
+        }
+        return result.stdout
     }
 }
 
@@ -140,9 +138,17 @@ enum ProcessRunner {
         )
     }
 
+    private static let ioQueue = DispatchQueue(label: "com.jisoo.aether.process-runner", qos: .userInitiated, attributes: .concurrent)
+
     static func run(executable: String, arguments: [String]) async throws -> Output {
-        try await Task.detached(priority: .userInitiated) {
-            try runSync(executable: executable, arguments: arguments)
-        }.value
+        try await withCheckedThrowingContinuation { continuation in
+            ioQueue.async {
+                do {
+                    continuation.resume(returning: try runSync(executable: executable, arguments: arguments))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 }

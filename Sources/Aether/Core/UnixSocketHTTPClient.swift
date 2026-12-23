@@ -32,7 +32,11 @@ struct UnixHTTPResponse: Sendable {
 }
 
 /// Zero-dependency, zero-subprocess BSD Unix Domain Socket HTTP/1.1 client.
+/// Runs blocking Darwin socket I/O on dedicated GCD queues so Swift's cooperative thread pool is never starved.
 final class UnixSocketHTTPClient: Sendable {
+    private static let requestQueue = DispatchQueue(label: "com.jisoo.aether.unix-socket-req", qos: .userInitiated, attributes: .concurrent)
+    private static let streamQueue = DispatchQueue(label: "com.jisoo.aether.unix-socket-stream", qos: .utility, attributes: .concurrent)
+
     let socketPath: String
 
     init(socketPath: String) {
@@ -117,64 +121,83 @@ final class UnixSocketHTTPClient: Sendable {
         secret: String? = nil,
         timeoutSec: Int = 8
     ) async throws -> UnixHTTPResponse {
-        try await Task.detached(priority: .userInitiated) { [self] in
-            if Task.isCancelled { throw SocketHTTPError.cancelled }
+        let fdHolder = FDHolder()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                Self.requestQueue.async { [self] in
+                    do {
+                        if Task.isCancelled { throw SocketHTTPError.cancelled }
 
-            let fd = try openConnectedSocket(timeoutSec: timeoutSec)
-            defer { Darwin.close(fd) }
+                        let fd = try openConnectedSocket(timeoutSec: timeoutSec)
+                        fdHolder.set(fd)
+                        defer {
+                            let toClose = fdHolder.take()
+                            if toClose >= 0 { Darwin.close(toClose) }
+                        }
 
-            var req = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
-            if let secret, !secret.isEmpty {
-                req += "Authorization: Bearer \(secret)\r\n"
-            }
-            if let body {
-                req += "Content-Type: application/json\r\n"
-                req += "Content-Length: \(body.count)\r\n"
-            }
-            req += "\r\n"
+                        var req = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                        if let secret, !secret.isEmpty {
+                            req += "Authorization: Bearer \(secret)\r\n"
+                        }
+                        if let body {
+                            req += "Content-Type: application/json\r\n"
+                            req += "Content-Length: \(body.count)\r\n"
+                        }
+                        req += "\r\n"
 
-            var payload = Data(req.utf8)
-            if let body { payload.append(body) }
-            try writeAll(fd: fd, data: payload)
+                        var payload = Data(req.utf8)
+                        if let body { payload.append(body) }
+                        try writeAll(fd: fd, data: payload)
 
-            var raw = Data()
-            var buf = [UInt8](repeating: 0, count: 16384)
-            var expectedTotalBytes: Int?
+                        var raw = Data()
+                        var buf = [UInt8](repeating: 0, count: 16384)
+                        var expectedTotalBytes: Int?
 
-            while true {
-                if Task.isCancelled { throw SocketHTTPError.cancelled }
-                let n = Darwin.recv(fd, &buf, buf.count, 0)
-                if n > 0 {
-                    raw.append(buf, count: n)
-                    if expectedTotalBytes == nil,
-                       let sep = raw.range(of: Data("\r\n\r\n".utf8)),
-                       let hdrText = String(data: raw.subdata(in: 0..<sep.lowerBound), encoding: .utf8)
-                    {
-                        for line in hdrText.components(separatedBy: "\r\n").dropFirst() {
-                            if let colon = line.firstIndex(of: ":") {
-                                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                                if k == "content-length",
-                                   let len = Int(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+                        while true {
+                            if Task.isCancelled { throw SocketHTTPError.cancelled }
+                            let n = Darwin.recv(fd, &buf, buf.count, 0)
+                            if n > 0 {
+                                raw.append(buf, count: n)
+                                if expectedTotalBytes == nil,
+                                   let sep = raw.range(of: Data("\r\n\r\n".utf8)),
+                                   let hdrText = String(data: raw.subdata(in: 0..<sep.lowerBound), encoding: .utf8)
                                 {
-                                    expectedTotalBytes = sep.upperBound + len
+                                    for line in hdrText.components(separatedBy: "\r\n").dropFirst() {
+                                        if let colon = line.firstIndex(of: ":") {
+                                            let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                                            if k == "content-length",
+                                               let len = Int(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+                                            {
+                                                expectedTotalBytes = sep.upperBound + len
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                                if let expected = expectedTotalBytes, raw.count >= expected {
                                     break
                                 }
+                            } else if n == 0 {
+                                break
+                            } else {
+                                if errno == EINTR { continue }
+                                throw SocketHTTPError.readFailed(errno)
                             }
                         }
+
+                        continuation.resume(returning: try Self.parseHTTPResponse(raw))
+                    } catch {
+                        continuation.resume(throwing: error)
                     }
-                    if let expected = expectedTotalBytes, raw.count >= expected {
-                        break
-                    }
-                } else if n == 0 {
-                    break
-                } else {
-                    if errno == EINTR { continue }
-                    throw SocketHTTPError.readFailed(errno)
                 }
             }
-
-            return try Self.parseHTTPResponse(raw)
-        }.value
+        } onCancel: {
+            let fd = fdHolder.take()
+            if fd >= 0 {
+                Darwin.shutdown(fd, SHUT_RDWR)
+                Darwin.close(fd)
+            }
+        }
     }
 
     private final class FDHolder: @unchecked Sendable {
@@ -256,12 +279,14 @@ final class UnixSocketHTTPClient: Sendable {
     }
 
     /// Streams newline-delimited JSON from Mihomo endpoints like `/traffic`, `/memory`, or `/logs`.
-    /// Cancelling the returned stream immediately closes the socket (0 wakeups, 0 leaks).
+    /// Runs on a dedicated GCD queue (never blocking Swift's cooperative pool); cancelling closes the socket immediately.
     func streamLines(path: String, secret: String? = nil) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let fdHolder = FDHolder()
+            let cancelled = CancelledFlag()
 
             continuation.onTermination = { _ in
+                cancelled.cancel()
                 let fd = fdHolder.take()
                 if fd >= 0 {
                     Darwin.shutdown(fd, SHUT_RDWR)
@@ -269,11 +294,17 @@ final class UnixSocketHTTPClient: Sendable {
                 }
             }
 
-            Task.detached(priority: .utility) { [self] in
+            Self.streamQueue.async { [self] in
                 do {
                     // Use a 3s receive timeout so cancellation checks stay responsive
                     let fd = try openConnectedSocket(timeoutSec: 3)
                     fdHolder.set(fd)
+                    if cancelled.isCancelled {
+                        let toClose = fdHolder.take()
+                        if toClose >= 0 { Darwin.close(toClose) }
+                        continuation.finish()
+                        return
+                    }
 
                     var req = "GET \(path) HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n"
                     if let secret, !secret.isEmpty {
@@ -289,7 +320,7 @@ final class UnixSocketHTTPClient: Sendable {
                     var chunkDecoder = StreamingChunkDecoder()
                     var chunkBuf = [UInt8](repeating: 0, count: 4096)
 
-                    while !Task.isCancelled {
+                    while !cancelled.isCancelled {
                         let n = Darwin.recv(fd, &chunkBuf, chunkBuf.count, 0)
                         if n > 0 {
                             let incoming = Data(bytes: chunkBuf, count: n)
@@ -358,6 +389,19 @@ final class UnixSocketHTTPClient: Sendable {
                     continuation.finish(throwing: error)
                 }
             }
+        }
+    }
+
+    private final class CancelledFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+
+        var isCancelled: Bool {
+            lock.withLock { flag }
+        }
+
+        func cancel() {
+            lock.withLock { flag = true }
         }
     }
 

@@ -14,23 +14,19 @@ SOCK_DIR="/var/run/aether"
 SOCK_PATH="$SOCK_DIR/mihomo.sock"
 PLIST="/Library/LaunchDaemons/com.jisoo.aether.daemon.plist"
 
-# Locate verified official mihomo binary (prefer bundled inside Aether.app)
+# Only install verified mihomo binary bundled inside Aether.app/Contents/Helpers/mihomo
+# (never blindly copy user-writable Homebrew binaries into root LaunchDaemon)
 APP_HELPERS="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd)/Helpers/mihomo"
-MIHOMO_SRC=""
-for cand in "$APP_HELPERS" "/opt/homebrew/bin/mihomo" "/usr/local/bin/mihomo"; do
-  if [ -x "$cand" ]; then
-    MIHOMO_SRC="$cand"
-    break
-  fi
-done
-
-if [ -z "$MIHOMO_SRC" ]; then
-  echo "ERROR: Mihomo binary not found." >&2
+if [ ! -x "$APP_HELPERS" ]; then
+  echo "ERROR: Bundled Aether.app/Contents/Helpers/mihomo not found. Refusing to install unverified binary as root." >&2
   exit 1
 fi
+MIHOMO_SRC="$APP_HELPERS"
 
 echo "==> Installing Aether TUN Daemon (UID=$USER_UID)..."
 mkdir -p "$BIN_DIR" "$RT_DIR/ruleset" "$RT_DIR/proxy_providers" "$SOCK_DIR"
+chown "${USER_UID}:staff" "$SOCK_DIR"
+chmod 700 "$SOCK_DIR"
 
 # Atomically install mihomo via a fresh inode (prevents macOS arm64 AMFI SIGKILL / Killed: 9
 # when overwriting an already-mapped binary in-place)
@@ -49,12 +45,25 @@ chmod 600 "$RT_DIR/config.yaml"
 "$BIN_DIR/mihomo" -t -d "$RT_DIR" -f "$RT_DIR/config.yaml"
 
 # Write minimal auditable daemon wrapper:
-# 1. Waits up to 10s on cold boot until macOS primary default route is ready
-# 2. Grants Unix socket exclusively to owner UID (chmod 600)
+# 1. Rotates daemon logs > 10 MB on startup
+# 2. Locks Mihomo file I/O inside $RT_DIR via SAFE_PATHS
+# 3. Waits up to 10s on cold boot until macOS primary default route is ready
+# 4. Grants Unix socket directory (0700) & socket (0600) exclusively to owner UID
 cat > "$BIN_DIR/aether-daemon.sh" << EOF
 #!/bin/sh
 set -e
+for lf in /var/log/aether-daemon.log /var/log/aether-daemon.err.log; do
+  if [ -f "\$lf" ]; then
+    sz=\$(stat -f%z "\$lf" 2>/dev/null || echo 0)
+    if [ "\$sz" -gt 10485760 ]; then
+      mv -f "\$lf" "\${lf}.1" 2>/dev/null || : > "\$lf"
+    fi
+  fi
+done
+
 mkdir -p "$SOCK_DIR"
+chown ${USER_UID}:staff "$SOCK_DIR"
+chmod 700 "$SOCK_DIR"
 rm -f "$SOCK_PATH"
 
 w=0
@@ -76,6 +85,7 @@ done
     sleep 0.2
   done
 ) &
+export SAFE_PATHS="$RT_DIR"
 exec "$BIN_DIR/mihomo" -d "$RT_DIR" -f "$RT_DIR/config.yaml" -ext-ctl-unix "$SOCK_PATH"
 EOF
 chmod 755 "$BIN_DIR/aether-daemon.sh"

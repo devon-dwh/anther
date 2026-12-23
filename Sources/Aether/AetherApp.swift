@@ -8,6 +8,17 @@ final class MainWindowCoordinator: NSObject, NSWindowDelegate {
     weak var window: NSWindow?
     var onVisibilityChange: ((Bool) -> Void)?
     var fallbackOpenWindow: (() -> Void)?
+    private var lastReportedVisible: Bool?
+
+    private func reportVisibility(_ visible: Bool) {
+        guard lastReportedVisible != visible else { return }
+        lastReportedVisible = visible
+        onVisibilityChange?(visible)
+    }
+
+    private func computeIsVisible(_ win: NSWindow) -> Bool {
+        win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+    }
 
     func attach(to win: NSWindow) {
         if window !== win {
@@ -15,7 +26,7 @@ final class MainWindowCoordinator: NSObject, NSWindowDelegate {
             win.delegate = self
             win.isReleasedWhenClosed = false
         }
-        onVisibilityChange?(win.isVisible && !win.isMiniaturized)
+        reportVisibility(computeIsVisible(win))
     }
 
     func showMainWindow() {
@@ -33,7 +44,7 @@ final class MainWindowCoordinator: NSObject, NSWindowDelegate {
             }
             win.makeKeyAndOrderFront(nil)
             win.orderFrontRegardless()
-            onVisibilityChange?(true)
+            reportVisibility(true)
         } else {
             fallbackOpenWindow?()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
@@ -42,7 +53,7 @@ final class MainWindowCoordinator: NSObject, NSWindowDelegate {
                 if let win = self.window ?? NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.title == "Aether" }) {
                     win.makeKeyAndOrderFront(nil)
                     win.orderFrontRegardless()
-                    self.onVisibilityChange?(true)
+                    self.reportVisibility(true)
                 }
             }
         }
@@ -52,16 +63,26 @@ final class MainWindowCoordinator: NSObject, NSWindowDelegate {
     // immediately stopping live streams (0% idle CPU) while guaranteeing 100% instant reopen!
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
-        onVisibilityChange?(false)
+        reportVisibility(false)
         return false
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
-        onVisibilityChange?(false)
+        reportVisibility(false)
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
-        onVisibilityChange?(true)
+        if let win = notification.object as? NSWindow {
+            reportVisibility(computeIsVisible(win))
+        } else {
+            reportVisibility(true)
+        }
+    }
+
+    /// Stops live streams & animations immediately when covered by a fullscreen app or switched to another Space.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let win = notification.object as? NSWindow else { return }
+        reportVisibility(computeIsVisible(win))
     }
 }
 

@@ -46,6 +46,22 @@ struct MainWindowView: View {
         .onChange(of: selectedTab) { _, newTab in
             store.activeTab = newTab
         }
+        .alert(
+            "确认覆写外部内核配置？",
+            isPresented: Binding(
+                get: { store.pendingExternalReloadConfirmation },
+                set: { if !$0 { store.cancelExternalDualChannelHotReload() } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                store.cancelExternalDualChannelHotReload()
+            }
+            Button("备份并应用双通道", role: .destructive) {
+                Task { await store.confirmExternalDualChannelHotReload() }
+            }
+        } message: {
+            Text("当前连接的是外部内核（\(store.endpointLabel)）。应用双通道配置将覆写其运行态规则与代理组，并重置现有代理连接（直连会话将保留）。建议改用「独立 TUN 服务」以免影响原客户端配置。")
+        }
         .sheet(item: $releaseNotesItem) { release in
             ReleaseNotesModal(release: release, isReady: store.updater.readyRelease?.version == release.version) {
                 releaseNotesItem = nil

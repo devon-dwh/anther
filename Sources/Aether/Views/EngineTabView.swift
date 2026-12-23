@@ -553,19 +553,19 @@ private struct PrivacyAndTermsSheet: View {
                     )
                     section(
                         "开源内核与权限范围",
-                        "底层网络转发基于开源 Mihomo 内核（内置于 Aether.app/Contents/Helpers/mihomo）。启用独立 TUN 时，系统会通过标准 macOS LaunchDaemon（/Library/LaunchDaemons/com.jisoo.aether.daemon.plist）以最小权限拉起该内核创建系统虚拟网卡。控制套接字（/var/run/aether/mihomo.sock）仅限当前登录用户（UID 独占，chmod 600）访问，不开放任何公网控制端口。"
+                        "底层网络转发基于开源 Mihomo 内核（GPL-3.0，内置于 Aether.app/Contents/Helpers/mihomo）。启用独立 TUN 时，系统会通过标准 macOS LaunchDaemon（/Library/LaunchDaemons/com.jisoo.aether.daemon.plist）仅安装内置内核并以 SAFE_PATHS 限制其读写边界。控制套接字目录（/var/run/aether）权限 0700、套接字权限 0600 仅限当前登录用户访问，不开放任何公网控制端口。"
                     )
                     section(
                         "双通道分流机制",
-                        "反重力（Antigravity）及相关 AI 工具（Claude、Codex、ChatGPT、Gemini 的桌面端、CLI 与网页端及 Google 认证域名）锁定经由美国家宽渠道转发；其他海外流量经由日常规则通道转发；中国大陆域名、IP 与局域网流量直连，并默认阻断 IPv6 旁路与海外 UDP 443（QUIC）。"
+                        "反重力（Antigravity）及相关 AI 工具（Claude、Codex、ChatGPT、Gemini 的桌面端、CLI 与网页端及 Google 认证域名）默认采用 fallback 故障转移锁定经由美国家宽渠道转发（防跳 IP 风控）；其他海外流量经由日常规则通道转发；中国大陆域名、IP 与局域网流量直连，并默认阻断 IPv6 旁路与海外 UDP 443（QUIC）。"
                     )
                     section(
                         "节能与休眠策略",
-                        "当主窗口与菜单栏小窗全部关闭或隐藏时，Aether 会自动停止实时流量流、日志流、核心动画与连接轮询，后台不产生定时唤醒；系统休眠与唤醒时自动挂起与恢复连接。随时可在「内核与订阅」页面一键卸载守护服务，不留系统残留。"
+                        "当主窗口与菜单栏小窗全部关闭、最小化或被其他窗口完全遮挡时，Aether 会自动停止实时流量流、日志流、核心动画与连接轮询，后台不产生定时唤醒；系统休眠与唤醒时自动挂起与恢复连接。随时可在「内核与订阅」页面一键卸载守护服务，不留系统残留。"
                     )
                     section(
                         "透明自动升级",
-                        "若开启自动检查更新，Aether 仅定期访问 GitHub Releases API 查询版本号，不上传任何设备标识或使用数据。所有更新包均强制经过 HTTPS 域名白名单、SHA-256 完整性与代码签名双重校验，替换失败自动回滚。"
+                        "若开启自动检查更新，Aether 仅定期访问 GitHub Releases API 查询版本号，不上传任何设备标识或使用数据。所有更新包均强制经过 HTTPS 仓库白名单、SHA-256 完整性与非空代码签名 Team ID 强一致校验（Ad-hoc 构建不执行原地替换），替换失败自动回滚。"
                     )
                 }
                 .padding(.vertical, 4)

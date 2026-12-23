@@ -115,17 +115,32 @@ struct MenuBarPopoverView: View {
                     .buttonStyle(.plain)
                     .help("打开主窗口")
 
-                    Button {
-                        NSApplication.shared.terminate(nil)
+                    Menu {
+                        if store.isUsingAetherDaemon {
+                            Text("独立 TUN 守护进程会在后台继续运行")
+                            Button("仅退出界面") {
+                                NSApplication.shared.terminate(nil)
+                            }
+                        } else if store.isUsingStandaloneEngine {
+                            Button("停止独立代理并退出", role: .destructive) {
+                                NSApplication.shared.terminate(nil)
+                            }
+                        } else {
+                            Button("退出 Aether") {
+                                NSApplication.shared.terminate(nil)
+                            }
+                        }
                     } label: {
-                        Image(systemName: "power")
+                        Image(systemName: "ellipsis")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 25, height: 25)
                             .aetherGlassControl(in: Circle(), interactive: true)
                     }
-                    .buttonStyle(.plain)
-                    .help("退出 Aether")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("更多与退出选项")
                 }
             }
         }

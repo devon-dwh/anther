@@ -59,13 +59,17 @@ enum DualChannelConfigGenerator {
         let rubyScript = #"""
 require 'yaml'
 require 'json'
+require 'date'
+require 'time'
 
 src = ARGV[0]
 sock = ARGV[1]
 custom_rules = JSON.parse(ARGV[2] || "[]")
 policy = JSON.parse(ARGV[3] || "{}")
 enable_tun = (ARGV[4] != "false")
-cfg = YAML.load_file(src) || {}
+raw_yaml = File.read(src, encoding: 'UTF-8')
+cfg = YAML.safe_load(raw_yaml, permitted_classes: [Symbol, Date, Time], aliases: true)
+raise "订阅 YAML 顶层必须是字典对象" unless cfg.is_a?(Hash)
 
 block_quic = policy.key?("blockQUIC") ? policy["blockQUIC"] : true
 block_doh = policy.key?("blockDoH") ? policy["blockDoH"] : true
@@ -153,23 +157,21 @@ if direct_vps_nodes.empty?
   direct_vps_nodes = non_ch1.empty? ? all_proxy_names : non_ch1
 end
 
-if has_vps11
-  cfg["proxy-providers"] = { "vps11" => providers["vps11"] }
-elsif !providers.empty?
-  cfg["proxy-providers"] = providers
-end
+# Preserve all proxy-providers (never drop third-party providers when vps11 exists)
+cfg["proxy-providers"] = providers unless providers.empty?
 
 if all_proxy_names.empty? && provider_names.empty?
   STDERR.puts "订阅中未找到任何可用代理节点或 proxy-provider"
   exit 2
 end
 
+# Pin AI traffic to primary residential node via `fallback` (only switches on actual outage,
+# avoiding url-test latency-jitter IP hopping that triggers Claude/OpenAI/Google risk controls).
 ai_auto_def = {
   "name" => ai_auto,
-  "type" => "url-test",
+  "type" => "fallback",
   "url" => "https://www.gstatic.com/generate_204",
-  "interval" => 120,
-  "tolerance" => 30,
+  "interval" => 300,
   "timeout" => 5000,
   "lazy" => false
 }
