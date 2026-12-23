@@ -121,7 +121,7 @@ final class ProxyStore {
     private var wakeObserver: NSObjectProtocol?
     private var didShutdown = false
 
-    private let maxHistoryPoints = 36
+    private let maxHistoryPoints = 44
     private let maxLogEntries = 400
     private let subscriptionsKey = "aether.subscriptions.v1"
     private let selectedSubKey = "aether.selectedSubscriptionID.v1"
@@ -1230,7 +1230,11 @@ final class ProxyStore {
                         backoffSec = 1
                         self.currentUp = sample.up
                         self.currentDown = sample.down
-                        let pt = SpeedPoint(timestamp: Date(), up: Double(sample.up), down: Double(sample.down))
+                        let now = Date()
+                        if let last = self.speedHistory.last, now.timeIntervalSince(last.timestamp) > 6.0 {
+                            self.speedHistory.removeAll(keepingCapacity: true)
+                        }
+                        let pt = SpeedPoint(timestamp: now, up: Double(sample.up), down: Double(sample.down))
                         self.speedHistory.append(pt)
                         if self.speedHistory.count > self.maxHistoryPoints {
                             self.speedHistory.removeFirst(self.speedHistory.count - self.maxHistoryPoints)

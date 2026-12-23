@@ -243,31 +243,46 @@ struct SpeedPoint: Identifiable, Sendable {
     let down: Double
 }
 
+struct FormattedMetricParts: Equatable, Sendable {
+    let value: String
+    let unit: String
+}
+
 struct ByteFormatter {
-    static func speed(_ bytesPerSec: Int64) -> String {
+    static func speedParts(_ bytesPerSec: Int64) -> FormattedMetricParts {
         let value = Double(max(0, bytesPerSec))
         if value < 1024 {
-            return String(format: "%.0f B/s", value)
+            return FormattedMetricParts(value: String(format: "%.0f", value), unit: "B/s")
         } else if value < 1024 * 1024 {
-            return String(format: "%.1f KB/s", value / 1024)
+            return FormattedMetricParts(value: String(format: "%.1f", value / 1024), unit: "KB/s")
         } else if value < 1024 * 1024 * 1024 {
-            return String(format: "%.2f MB/s", value / (1024 * 1024))
+            return FormattedMetricParts(value: String(format: "%.2f", value / (1024 * 1024)), unit: "MB/s")
         } else {
-            return String(format: "%.2f GB/s", value / (1024 * 1024 * 1024))
+            return FormattedMetricParts(value: String(format: "%.2f", value / (1024 * 1024 * 1024)), unit: "GB/s")
+        }
+    }
+
+    static func speed(_ bytesPerSec: Int64) -> String {
+        let parts = speedParts(bytesPerSec)
+        return "\(parts.value) \(parts.unit)"
+    }
+
+    static func sizeParts(_ bytes: Int64) -> FormattedMetricParts {
+        let value = Double(max(0, bytes))
+        if value < 1024 {
+            return FormattedMetricParts(value: String(format: "%.0f", value), unit: "B")
+        } else if value < 1024 * 1024 {
+            return FormattedMetricParts(value: String(format: "%.1f", value / 1024), unit: "KB")
+        } else if value < 1024 * 1024 * 1024 {
+            return FormattedMetricParts(value: String(format: "%.1f", value / (1024 * 1024)), unit: "MB")
+        } else {
+            return FormattedMetricParts(value: String(format: "%.2f", value / (1024 * 1024 * 1024)), unit: "GB")
         }
     }
 
     static func size(_ bytes: Int64) -> String {
-        let value = Double(max(0, bytes))
-        if value < 1024 {
-            return String(format: "%.0f B", value)
-        } else if value < 1024 * 1024 {
-            return String(format: "%.1f KB", value / 1024)
-        } else if value < 1024 * 1024 * 1024 {
-            return String(format: "%.1f MB", value / (1024 * 1024))
-        } else {
-            return String(format: "%.2f GB", value / (1024 * 1024 * 1024))
-        }
+        let parts = sizeParts(bytes)
+        return "\(parts.value) \(parts.unit)"
     }
 }
 

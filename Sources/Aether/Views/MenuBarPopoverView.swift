@@ -226,21 +226,31 @@ struct MenuBarPopoverView: View {
                         Image(systemName: "arrow.down")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(AetherTheme.emerald)
-                        Text(ByteFormatter.speed(store.currentDown))
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .contentTransition(.numericText())
+                        SmoothSpeedText(
+                            bytesPerSec: store.currentDown,
+                            fontSize: 13,
+                            weight: .semibold,
+                            color: .primary
+                        )
                     }
                     Spacer()
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(AetherTheme.sky)
-                        Text(ByteFormatter.speed(store.currentUp))
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .contentTransition(.numericText())
+                        SmoothSpeedText(
+                            bytesPerSec: store.currentUp,
+                            fontSize: 13,
+                            weight: .semibold,
+                            color: .primary
+                        )
                     }
                 }
-                TrafficSparklineCanvas(points: store.speedHistory, height: 36)
+                TrafficSparklineCanvas(
+                    points: store.speedHistory,
+                    isActive: store.isConnected && store.isPopoverVisible,
+                    height: 36
+                )
             }
         }
     }

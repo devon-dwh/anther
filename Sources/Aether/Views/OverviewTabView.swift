@@ -311,43 +311,56 @@ struct OverviewTabView: View {
                     Text("流量")
                         .font(.system(size: 13.5, weight: .semibold))
                     Spacer()
-                    Text("\(store.connections.count) 连接")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text("\(store.connections.count)")
+                            .contentTransition(.numericText(value: Double(store.connections.count)))
+                            .animation(.smooth(duration: 0.40), value: store.connections.count)
+                        Text("连接")
+                    }
+                    .font(.system(size: 11, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
                 }
 
-                HStack(spacing: 22) {
+                HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("下行")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                        Text(ByteFormatter.speed(store.currentDown))
-                            .font(.system(size: 20, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(AetherTheme.emerald)
-                            .contentTransition(.numericText())
-                        Text(ByteFormatter.size(store.totalDownload))
-                            .font(.system(size: 10.5, design: .monospaced))
+                        SmoothSpeedText(
+                            bytesPerSec: store.currentDown,
+                            fontSize: 20,
+                            weight: .semibold,
+                            color: AetherTheme.emerald
+                        )
+                        SmoothSizeText(bytes: store.totalDownload, fontSize: 10.5)
                             .foregroundStyle(.tertiary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("上行")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                        Text(ByteFormatter.speed(store.currentUp))
-                            .font(.system(size: 20, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(AetherTheme.sky)
-                            .contentTransition(.numericText())
-                        Text(ByteFormatter.size(store.totalUpload))
-                            .font(.system(size: 10.5, design: .monospaced))
+                        SmoothSpeedText(
+                            bytesPerSec: store.currentUp,
+                            fontSize: 20,
+                            weight: .semibold,
+                            color: AetherTheme.sky
+                        )
+                        SmoothSizeText(bytes: store.totalUpload, fontSize: 10.5)
                             .foregroundStyle(.tertiary)
                     }
-                    Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 Spacer(minLength: 4)
 
-                TrafficSparklineCanvas(points: store.speedHistory, height: 78)
+                TrafficSparklineCanvas(
+                    points: store.speedHistory,
+                    isActive: store.isConnected && store.isMainWindowVisible,
+                    height: 78
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }

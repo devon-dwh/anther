@@ -169,82 +169,293 @@ struct ModeSegmentedControl: View {
     }
 }
 
-// MARK: - Hardware-Accelerated Smooth Traffic Waveform Canvas
+// MARK: - Smooth Rolling Telemetry Numbers
+
+struct SmoothSpeedText: View {
+    let bytesPerSec: Int64
+    var fontSize: CGFloat = 20
+    var weight: Font.Weight = .semibold
+    var color: Color = .primary
+    var prefix: String? = nil
+
+    var body: some View {
+        let parts = ByteFormatter.speedParts(bytesPerSec)
+        HStack(alignment: .firstTextBaseline, spacing: fontSize >= 16 ? 5 : 3) {
+            if let prefix {
+                Text(prefix)
+            }
+            Text(parts.value)
+                .contentTransition(.numericText(value: Double(bytesPerSec)))
+            Text(parts.unit)
+                .contentTransition(.opacity)
+        }
+        .font(.system(size: fontSize, weight: weight, design: .monospaced))
+        .monospacedDigit()
+        .foregroundStyle(color)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .animation(.smooth(duration: 0.42), value: parts)
+    }
+}
+
+struct SmoothSizeText: View {
+    let bytes: Int64
+    var fontSize: CGFloat = 10.5
+    var weight: Font.Weight = .regular
+
+    var body: some View {
+        let parts = ByteFormatter.sizeParts(bytes)
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Text(parts.value)
+                .contentTransition(.numericText(value: Double(bytes)))
+            Text(parts.unit)
+                .contentTransition(.opacity)
+        }
+        .font(.system(size: fontSize, weight: weight, design: .monospaced))
+        .monospacedDigit()
+        .lineLimit(1)
+        .animation(.smooth(duration: 0.42), value: parts)
+    }
+}
+
+// MARK: - Hardware-Accelerated Continuous Flowing Traffic Waveform Canvas
+
+@MainActor
+private final class SparklineAnimator {
+    var renderTime: TimeInterval?
+    var lastFrameTime: TimeInterval?
+    var displayedMaxVal: Double = 1024.0 * 1.18
+    var hasInitializedMax: Bool = false
+
+    func step(
+        now: Date,
+        points: [SpeedPoint],
+        windowDuration: TimeInterval,
+        leadDelay: TimeInterval
+    ) -> (tLeft: TimeInterval, tRight: TimeInterval, maxVal: Double) {
+        let nowSec = now.timeIntervalSinceReferenceDate
+        let rawDt = lastFrameTime.map { nowSec - $0 } ?? (1.0 / 60.0)
+        lastFrameTime = nowSec
+        let dt = min(max(rawDt, 0.0), 0.1)
+
+        // Trailing wall clock by ~1 sample interval keeps the incoming sample already buffered
+        // ahead of x = w, letting the waveform glide continuously right-to-left at display refresh rate.
+        let desiredTime: TimeInterval
+        if let latest = points.last?.timestamp.timeIntervalSinceReferenceDate {
+            desiredTime = min(nowSec - leadDelay, latest)
+        } else {
+            desiredTime = nowSec - leadDelay
+        }
+
+        let currentRenderTime: TimeInterval
+        if let prev = renderTime {
+            let diff = desiredTime - prev
+            if abs(diff) > 3.0 {
+                currentRenderTime = desiredTime
+            } else if diff > 0 {
+                // Exact 1.0x speed in steady state; smooth exponential catch-up after minor stream jitter
+                let advance = dt + (diff - dt) * (1.0 - exp(-dt * 6.0))
+                currentRenderTime = min(desiredTime, prev + max(0.0, advance))
+            } else {
+                currentRenderTime = prev
+            }
+        } else {
+            currentRenderTime = desiredTime
+        }
+        renderTime = currentRenderTime
+
+        let tRight = currentRenderTime
+        let tLeft = tRight - windowDuration
+
+        // Smooth exponential Y-axis auto-scale: expand swiftly for incoming peaks, relax gently as old peaks exit
+        var visiblePeak: Double = 0
+        for pt in points {
+            let ts = pt.timestamp.timeIntervalSinceReferenceDate
+            if ts >= tLeft - 0.5 && ts <= tRight + 0.8 {
+                visiblePeak = max(visiblePeak, max(pt.down, pt.up))
+            }
+        }
+        let targetMax = max(1024.0, visiblePeak) * 1.18
+        if !hasInitializedMax {
+            displayedMaxVal = targetMax
+            hasInitializedMax = true
+        } else {
+            let rate = targetMax > displayedMaxVal ? 9.0 : 2.8
+            let alpha = 1.0 - exp(-dt * rate)
+            displayedMaxVal += (targetMax - displayedMaxVal) * alpha
+        }
+
+        return (tLeft, tRight, displayedMaxVal)
+    }
+}
 
 struct TrafficSparklineCanvas: View {
     let points: [SpeedPoint]
+    var isActive: Bool = true
     var height: CGFloat = 54
+    var windowDuration: TimeInterval = 32.0
+
+    @State private var animator = SparklineAnimator()
+
+    private let leadDelay: TimeInterval = 1.20
 
     var body: some View {
-        Canvas { ctx, size in
-            let w = size.width
-            let h = size.height
-            guard w > 4, h > 4 else { return }
-
-            let midLine = Path { p in
-                p.move(to: CGPoint(x: 0, y: h * 0.5))
-                p.addLine(to: CGPoint(x: w, y: h * 0.5))
+        TimelineView(.animation(paused: !isActive)) { timeline in
+            Canvas { ctx, size in
+                drawWaveform(in: &ctx, size: size, now: timeline.date)
             }
-            ctx.stroke(midLine, with: .color(.primary.opacity(0.05)), style: StrokeStyle(lineWidth: 0.6, dash: [3, 4]))
-
-            let samples = points.isEmpty ? [SpeedPoint(timestamp: Date(), up: 0, down: 0), SpeedPoint(timestamp: Date(), up: 0, down: 0)] : points
-            let maxVal = max(1024.0, samples.map { max($0.down, $0.up) }.max() ?? 1024.0) * 1.15
-
-            func coords(for values: [Double]) -> [CGPoint] {
-                let count = max(2, values.count)
-                return values.enumerated().map { idx, val in
-                    let x = w * CGFloat(idx) / CGFloat(count - 1)
-                    let ratio = min(1.0, max(0.0, val / maxVal))
-                    let y = h - CGFloat(ratio) * (h - 6) - 3
-                    return CGPoint(x: x, y: y)
-                }
-            }
-
-            func smoothPath(from pts: [CGPoint]) -> Path {
-                var path = Path()
-                guard let first = pts.first else { return path }
-                path.move(to: first)
-                if pts.count == 2 {
-                    path.addLine(to: pts[1])
-                    return path
-                }
-                for i in 1..<pts.count {
-                    let prev = pts[i - 1]
-                    let curr = pts[i]
-                    let midX = (prev.x + curr.x) * 0.5
-                    path.addCurve(
-                        to: curr,
-                        control1: CGPoint(x: midX, y: prev.y),
-                        control2: CGPoint(x: midX, y: curr.y)
-                    )
-                }
-                return path
-            }
-
-            let downPts = coords(for: samples.map(\.down))
-            let downLine = smoothPath(from: downPts)
-
-            var fillPath = downLine
-            if let last = downPts.last, let first = downPts.first {
-                fillPath.addLine(to: CGPoint(x: last.x, y: h))
-                fillPath.addLine(to: CGPoint(x: first.x, y: h))
-                fillPath.closeSubpath()
-            }
-            ctx.fill(
-                fillPath,
-                with: .linearGradient(
-                    Gradient(colors: [AetherTheme.emerald.opacity(0.24), AetherTheme.emerald.opacity(0.01)]),
-                    startPoint: CGPoint(x: 0, y: 0),
-                    endPoint: CGPoint(x: 0, y: h)
-                )
-            )
-            ctx.stroke(downLine, with: .color(AetherTheme.emerald), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
-
-            let upPts = coords(for: samples.map(\.up))
-            let upLine = smoothPath(from: upPts)
-            ctx.stroke(upLine, with: .color(AetherTheme.sky.opacity(0.75)), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
         }
         .frame(height: height)
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black, location: 0.035),
+                    .init(color: .black, location: 1.0)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        )
+    }
+
+    private func drawWaveform(in ctx: inout GraphicsContext, size: CGSize, now: Date) {
+        let w = size.width
+        let h = size.height
+        guard w > 4, h > 4 else { return }
+
+        let frame = animator.step(
+            now: now,
+            points: points,
+            windowDuration: windowDuration,
+            leadDelay: leadDelay
+        )
+        let tLeft = frame.tLeft
+        let tRight = frame.tRight
+        let maxVal = max(1024.0, frame.maxVal)
+
+        let midLine = Path { p in
+            p.move(to: CGPoint(x: 0, y: h * 0.5))
+            p.addLine(to: CGPoint(x: w, y: h * 0.5))
+        }
+        ctx.stroke(midLine, with: .color(.primary.opacity(0.05)), style: StrokeStyle(lineWidth: 0.6, dash: [3, 4]))
+
+        // Build visible sample slice with 1 off-screen anchor on each side for zero edge pops
+        var visible: [(t: TimeInterval, down: Double, up: Double)] = []
+        visible.reserveCapacity(points.count + 4)
+
+        var validStart = 0
+        if points.count >= 2 {
+            for i in stride(from: points.count - 1, through: 1, by: -1) {
+                if points[i].timestamp.timeIntervalSince(points[i - 1].timestamp) > 4.0 {
+                    validStart = i
+                    break
+                }
+            }
+        }
+
+        let activeSlice = points[validStart...]
+        if !activeSlice.isEmpty {
+            var startIdx = activeSlice.startIndex
+            for idx in activeSlice.indices {
+                if activeSlice[idx].timestamp.timeIntervalSinceReferenceDate <= tLeft {
+                    startIdx = idx
+                } else {
+                    break
+                }
+            }
+
+            var endIdx = activeSlice.endIndex - 1
+            for idx in activeSlice.indices {
+                if activeSlice[idx].timestamp.timeIntervalSinceReferenceDate >= tRight {
+                    endIdx = idx
+                    break
+                }
+            }
+
+            if startIdx <= endIdx {
+                let firstTs = activeSlice[startIdx].timestamp.timeIntervalSinceReferenceDate
+                if firstTs > tLeft {
+                    let leadZeroTs = firstTs - 1.0
+                    if leadZeroTs > tLeft {
+                        visible.append((tLeft, 0, 0))
+                    }
+                    visible.append((leadZeroTs, 0, 0))
+                }
+
+                for idx in startIdx...endIdx {
+                    let p = activeSlice[idx]
+                    visible.append((p.timestamp.timeIntervalSinceReferenceDate, p.down, p.up))
+                }
+
+                if let last = visible.last, last.t < tRight {
+                    visible.append((tRight, last.down, last.up))
+                }
+            }
+        }
+
+        if visible.count < 2 {
+            visible = [(tLeft, 0, 0), (tRight, 0, 0)]
+        }
+
+        let topPad: CGFloat = 4
+        let bottomPad: CGFloat = 3
+        let usableH = max(1, h - topPad - bottomPad)
+
+        func coords(for selector: ((t: TimeInterval, down: Double, up: Double)) -> Double) -> [CGPoint] {
+            visible.map { sample in
+                let x = w * CGFloat((sample.t - tLeft) / windowDuration)
+                let ratio = min(1.0, max(0.0, selector(sample) / maxVal))
+                let y = h - bottomPad - CGFloat(ratio) * usableH
+                return CGPoint(x: x, y: y)
+            }
+        }
+
+        func smoothPath(from pts: [CGPoint]) -> Path {
+            var path = Path()
+            guard let first = pts.first else { return path }
+            path.move(to: first)
+            if pts.count == 2 {
+                path.addLine(to: pts[1])
+                return path
+            }
+            for i in 1..<pts.count {
+                let prev = pts[i - 1]
+                let curr = pts[i]
+                let midX = (prev.x + curr.x) * 0.5
+                path.addCurve(
+                    to: curr,
+                    control1: CGPoint(x: midX, y: prev.y),
+                    control2: CGPoint(x: midX, y: curr.y)
+                )
+            }
+            return path
+        }
+
+        ctx.clip(to: Path(CGRect(origin: .zero, size: size)))
+
+        let downPts = coords { $0.down }
+        let downLine = smoothPath(from: downPts)
+
+        var fillPath = downLine
+        if let last = downPts.last, let first = downPts.first {
+            fillPath.addLine(to: CGPoint(x: last.x, y: h))
+            fillPath.addLine(to: CGPoint(x: first.x, y: h))
+            fillPath.closeSubpath()
+        }
+        ctx.fill(
+            fillPath,
+            with: .linearGradient(
+                Gradient(colors: [AetherTheme.emerald.opacity(0.24), AetherTheme.emerald.opacity(0.01)]),
+                startPoint: CGPoint(x: 0, y: 0),
+                endPoint: CGPoint(x: 0, y: h)
+            )
+        )
+        ctx.stroke(downLine, with: .color(AetherTheme.emerald), style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round))
+
+        let upPts = coords { $0.up }
+        let upLine = smoothPath(from: upPts)
+        ctx.stroke(upLine, with: .color(AetherTheme.sky.opacity(0.75)), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
     }
 }
 

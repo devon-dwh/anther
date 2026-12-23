@@ -300,15 +300,21 @@ struct MainWindowView: View {
                 }
 
                 HStack {
-                    Text("↓ \(ByteFormatter.speed(store.currentDown))")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(AetherTheme.emerald)
-                        .contentTransition(.numericText())
+                    SmoothSpeedText(
+                        bytesPerSec: store.currentDown,
+                        fontSize: 10.5,
+                        weight: .regular,
+                        color: AetherTheme.emerald,
+                        prefix: "↓"
+                    )
                     Spacer()
-                    Text("↑ \(ByteFormatter.speed(store.currentUp))")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(AetherTheme.sky)
-                        .contentTransition(.numericText())
+                    SmoothSpeedText(
+                        bytesPerSec: store.currentUp,
+                        fontSize: 10.5,
+                        weight: .regular,
+                        color: AetherTheme.sky,
+                        prefix: "↑"
+                    )
                 }
             }
             .padding(12)
