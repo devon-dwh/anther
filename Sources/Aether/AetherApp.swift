@@ -112,6 +112,7 @@ struct MainWindowAccessor: NSViewRepresentable {
 final class AetherAppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (@MainActor () -> Void)?
     var onReopenMainWindow: (@MainActor () -> Void)?
+    var onOpenURLs: (@MainActor ([URL]) -> Void)?
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
@@ -124,6 +125,12 @@ final class AetherAppDelegate: NSObject, NSApplicationDelegate {
             onReopenMainWindow?()
         }
         return false
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated {
+            onOpenURLs?(urls)
+        }
     }
 }
 
@@ -247,6 +254,9 @@ struct AetherApp: App {
         windowCoordinator.onVisibilityChange = { [store] visible in
             store.setMainWindowVisible(visible)
         }
+        store.onShowMainWindowRequested = { [windowCoordinator] in
+            windowCoordinator.showMainWindow()
+        }
         if delegate.onTerminate == nil {
             delegate.onTerminate = { [store] in
                 store.shutdown()
@@ -255,6 +265,14 @@ struct AetherApp: App {
         if delegate.onReopenMainWindow == nil {
             delegate.onReopenMainWindow = { [windowCoordinator] in
                 windowCoordinator.showMainWindow()
+            }
+        }
+        if delegate.onOpenURLs == nil {
+            delegate.onOpenURLs = { [store, windowCoordinator] urls in
+                windowCoordinator.showMainWindow()
+                for url in urls {
+                    Task { await store.handleIncomingURL(url) }
+                }
             }
         }
     }

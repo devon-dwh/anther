@@ -1,4 +1,6 @@
 import Foundation
+import Security
+import Darwin
 
 /// Manages Aether's own standalone Mihomo engine when running independently of Clash Verge.
 final class StandaloneEngineManager: @unchecked Sendable {
@@ -15,9 +17,42 @@ final class StandaloneEngineManager: @unchecked Sendable {
     let runDir: URL
 
     private var process: Process?
+    private var activeCoreKind: CoreKind = .mihomo
+    private var activeControllerEndpoint: ControllerEndpoint?
     private var activeMixedPort: Int = defaultMixedPort
     private var activeNetworkService: String?
     private let lock = NSLock()
+
+    static func generateControllerSecret() -> String {
+        var bytes = [UInt8](repeating: 0, count: 24)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func pickAvailableLoopbackPort(preferred: Int = 19097) -> Int {
+        func isFree(_ port: Int) -> Bool {
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return false }
+            defer { Darwin.close(fd) }
+            var reuse: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = UInt16(port).bigEndian
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            return withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+                }
+            }
+        }
+        if isFree(preferred) { return preferred }
+        for candidate in 19098...19140 where isFree(candidate) {
+            return candidate
+        }
+        return preferred
+    }
 
     private static let appliedProxyPortKey = "aether.standaloneProxyAppliedPort"
     private static let appliedProxyServiceKey = "aether.standaloneProxyAppliedService"
@@ -61,23 +96,56 @@ final class StandaloneEngineManager: @unchecked Sendable {
         return true
     }
 
-    /// Finds an available Mihomo core binary (bundled inside Aether.app/Contents/Helpers, Homebrew, or Clash Verge).
-    func findMihomoBinary() -> String? {
-        var candidates: [String] = []
-        candidates.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/mihomo").path)
-        if let bundleExec = Bundle.main.executableURL?.deletingLastPathComponent() {
-            candidates.append(bundleExec.appendingPathComponent("mihomo").path)
+    /// Finds an available binary for the specified core kind (updated managed core > bundled > system).
+    func findCoreBinary(for kind: CoreKind = .mihomo) -> String? {
+        CoreBinaryManager.resolveBinaryPath(for: kind)
+    }
+
+    var currentCoreKind: CoreKind {
+        lock.withLock { activeCoreKind }
+    }
+
+    var currentControllerEndpoint: ControllerEndpoint? {
+        lock.withLock { activeControllerEndpoint }
+    }
+
+    /// Imports a local YAML/YML profile file safely into Aether's profiles directory after safe YAML validation.
+    func importLocalYAMLFile(from sourceURL: URL, customName: String? = nil) async throws -> SubscriptionProfile {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
+
+        let data = try Data(contentsOf: sourceURL)
+        guard !data.isEmpty else {
+            throw NSError(domain: "Aether", code: 2, userInfo: [NSLocalizedDescriptionKey: "所选 YAML 文件为空"])
         }
-        if let resPath = Bundle.main.resourcePath {
-            candidates.append((resPath as NSString).appendingPathComponent("mihomo"))
+        guard data.count <= Self.maxSubscriptionBytes else {
+            throw NSError(domain: "Aether", code: 413, userInfo: [NSLocalizedDescriptionKey: "配置文件超过 10 MB 安全上限"])
         }
-        candidates.append(contentsOf: [
-            "/Library/Application Support/Aether/bin/mihomo",
-            "/opt/homebrew/bin/mihomo",
-            "/usr/local/bin/mihomo",
-            "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
-        ])
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+
+        let id = UUID()
+        let dest = profilesDir.appendingPathComponent("\(id.uuidString).yaml")
+        try data.write(to: dest, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+
+        // Validate YAML structure & reject arbitrary Ruby object gadgets / non-Clash files before accepting
+        do {
+            try await DualChannelConfigGenerator.validateSubscriptionYAML(at: dest.path)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            throw error
+        }
+
+        let baseName = customName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = (baseName?.isEmpty == false)
+            ? baseName!
+            : sourceURL.deletingPathExtension().lastPathComponent
+        return SubscriptionProfile(
+            id: id,
+            name: finalName.isEmpty ? "本地配置" : finalName,
+            url: "",
+            localPath: dest.path,
+            updatedAt: Date()
+        )
     }
 
     var isRunning: Bool {
@@ -278,31 +346,42 @@ puts JSON.generate({
         )
     }
 
+    @discardableResult
     func start(
         profilePath: String,
         enableSystemProxy: Bool = true,
         customRules: [CustomRuleItem] = [],
-        policy: RulePolicySettings = RulePolicySettings()
-    ) async throws {
-        guard let binary = findMihomoBinary() else {
-            throw NSError(domain: "Aether", code: 404, userInfo: [
-                NSLocalizedDescriptionKey: "未找到 mihomo 内核（请安装 brew install mihomo 或使用已打包的 Aether.app）"
-            ])
+        policy: RulePolicySettings = RulePolicySettings(),
+        coreKind: CoreKind = .mihomo
+    ) async throws -> ControllerEndpoint {
+        guard let binary = findCoreBinary(for: coreKind) else {
+            let hint = (coreKind == .concord)
+                ? "未安装 Concord 内核（请在「内核与订阅」页点击下载 Concord）"
+                : "未找到 mihomo 内核（请安装或在线更新 Mihomo 内核）"
+            throw NSError(domain: "Aether", code: 404, userInfo: [NSLocalizedDescriptionKey: hint])
         }
 
         stop(restoreSystemProxy: false)
 
         let port = (1024...65535).contains(policy.mixedPort) ? policy.mixedPort : Self.defaultMixedPort
+        let ctlPort = Self.pickAvailableLoopbackPort()
+        let ctlSecret = Self.generateControllerSecret()
+        let endpoint: ControllerEndpoint = (coreKind == .concord)
+            ? .http(host: "127.0.0.1", port: ctlPort, secret: ctlSecret)
+            : .unixSocket(Self.socketPath)
 
-        // Fail-closed: always generate hardened dual-channel config (never silently fall back to raw unvalidated subscription YAML)
+        // Fail-closed: always generate hardened config matching the selected core engine
         let dual = try await DualChannelConfigGenerator.generateConfigYAML(
             fromSourceProfilePath: profilePath,
             socketPath: Self.socketPath,
             customRules: customRules,
             policy: policy,
-            enableTun: false
+            enableTun: false,
+            coreKind: coreKind,
+            httpControllerAddress: (coreKind == .concord) ? "127.0.0.1:\(ctlPort)" : nil,
+            controllerSecret: (coreKind == .concord) ? ctlSecret : nil
         )
-        let generatedYAML = prepareStandaloneYAML(dual, mixedPort: port)
+        let generatedYAML = (coreKind == .concord) ? dual : prepareStandaloneYAML(dual, mixedPort: port)
 
         let runtimeConfigURL = runtimeDir.appendingPathComponent("config.yaml")
         try generatedYAML.write(to: runtimeConfigURL, atomically: true, encoding: .utf8)
@@ -319,11 +398,19 @@ puts JSON.generate({
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binary)
-        proc.arguments = [
-            "-d", runtimeDir.path,
-            "-f", runtimeConfigURL.path,
-            "-ext-ctl-unix", Self.socketPath
-        ]
+        if coreKind == .concord {
+            // Concord `run -d <dir>` reads `<dir>/config.yaml` directly without copying over itself
+            proc.arguments = [
+                "run",
+                "-d", runtimeDir.path
+            ]
+        } else {
+            proc.arguments = [
+                "-d", runtimeDir.path,
+                "-f", runtimeConfigURL.path,
+                "-ext-ctl-unix", Self.socketPath
+            ]
+        }
         var env = ProcessInfo.processInfo.environment
         env["SAFE_PATHS"] = runtimeDir.path
         proc.environment = env
@@ -334,6 +421,8 @@ puts JSON.generate({
         let svc = SystemMetrics.primaryNetworkService()
         lock.withLock {
             process = proc
+            activeCoreKind = coreKind
+            activeControllerEndpoint = endpoint
             activeMixedPort = port
             activeNetworkService = svc
         }
@@ -343,12 +432,14 @@ puts JSON.generate({
             UserDefaults.standard.set(svc, forKey: Self.appliedProxyServiceKey)
             await SystemMetrics.setSystemProxyAsync(enabled: true, port: port, service: svc)
         }
+        return endpoint
     }
 
     func stop(restoreSystemProxy: Bool = true) {
         let (p, port, svc): (Process?, Int, String?) = lock.withLock {
             let cur = process
             process = nil
+            activeControllerEndpoint = nil
             return (cur, activeMixedPort, activeNetworkService)
         }
 

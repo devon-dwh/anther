@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 struct EngineTabView: View {
     @Environment(ProxyStore.self) private var store
@@ -9,6 +11,7 @@ struct EngineTabView: View {
     @State private var showPrivacySheet = false
     @State private var showConfigSheet = false
     @State private var sanitizedYAMLText = ""
+    @State private var isDroppingYAML = false
 
     // Custom HTTP attach inline state
     @State private var showCustomHTTP = false
@@ -82,6 +85,7 @@ struct EngineTabView: View {
                     }
                 }
 
+                dualCoreEngineCard
                 independentTunDaemonCard
                 subscriptionManagementCard
                 preferencesCard
@@ -98,9 +102,202 @@ struct EngineTabView: View {
             SanitizedConfigViewerSheet(yamlText: sanitizedYAMLText)
         }
         .onAppear {
+            Task { await store.coreManager.refreshLocalInventory() }
             if store.isConnected && store.ruleProviders.isEmpty {
                 Task { await store.refreshRuleProviders() }
             }
+        }
+    }
+
+    // MARK: - Dual-Core Engine Selector & Online Core Updater
+
+    private var dualCoreEngineCard: some View {
+        AetherCard(padding: 16, cornerRadius: 18) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("双内核引擎与在线更新")
+                            .font(.system(size: 14.5, weight: .semibold))
+                        Text("Mihomo 默认稳态主力，Concord 为 Rust 极简引擎（支持 smart 分组与更低内存）")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        Task {
+                            for kind in CoreKind.allCases {
+                                _ = await store.coreManager.checkForCoreUpdate(kind)
+                            }
+                        }
+                    } label: {
+                        Label("全部检查更新", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(AetherTheme.cardFill))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 12) {
+                    ForEach(CoreKind.allCases) { kind in
+                        coreEngineTile(kind)
+                    }
+                }
+            }
+        }
+    }
+
+    private func coreEngineTile(_ kind: CoreKind) -> some View {
+        let isActive = store.isConnected && store.activeCoreKind == kind
+        let isPreferred = store.preferredCore == kind
+        let installedVersion = store.coreManager.installedVersions[kind]
+        let isInstalled = installedVersion != nil
+        let state = store.coreManager.updateStates[kind] ?? .idle
+        let accent = (kind == .concord) ? AetherTheme.sky : AetherTheme.emerald
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isActive ? accent : (isPreferred ? accent.opacity(0.45) : Color.secondary.opacity(0.25)))
+                    .frame(width: 7.5, height: 7.5)
+                Text(kind.displayName)
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                Text(kind.badgeText)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(accent.opacity(0.13)))
+                Spacer()
+                if isActive {
+                    Text("运行中")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(accent.opacity(0.16)))
+                } else if isPreferred {
+                    Text("已首选")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(AetherTheme.cardFill))
+                }
+            }
+
+            Text(kind.tagline)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+
+            HStack(spacing: 6) {
+                Text(installedVersion ?? "未安装（支持一键下载）")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isInstalled ? .primary : .secondary)
+                    .lineLimit(1)
+                Spacer()
+                coreUpdateStatusText(state)
+            }
+
+            if case .downloading(_, let progress) = state {
+                ProgressView(value: progress)
+                    .progressViewStyle(.linear)
+                    .tint(accent)
+            }
+
+            HStack(spacing: 7) {
+                Button {
+                    Task { await store.switchCoreKind(kind) }
+                } label: {
+                    Text(isActive ? "当前生效" : (isInstalled ? "切换使用" : "下载并切换"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isActive ? accent : .white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(isActive ? accent.opacity(0.14) : accent))
+                }
+                .buttonStyle(.plain)
+                .disabled(isActive || state.isBusy || store.isDaemonBusy)
+
+                switch state {
+                case .available(let release):
+                    Button {
+                        Task { await store.updateCoreBinary(kind, release: release) }
+                    } label: {
+                        Text("更新 \(release.version)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(accent.opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+
+                case .checking, .downloading, .verifying:
+                    ProgressView().controlSize(.mini)
+
+                default:
+                    Button {
+                        Task { _ = await store.coreManager.checkForCoreUpdate(kind) }
+                    } label: {
+                        Text(isInstalled ? "检查更新" : "获取版本")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(AetherTheme.cardFill))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+            }
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(isActive ? accent.opacity(0.08) : AetherTheme.cardFill)
+        )
+    }
+
+    @ViewBuilder
+    private func coreUpdateStatusText(_ state: CoreUpdateState) -> some View {
+        switch state {
+        case .checking:
+            Text("检查中…")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        case .upToDate:
+            Text("已是最新")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AetherTheme.emerald)
+        case .available(let r):
+            Text("新版 \(r.version)")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(AetherTheme.amber)
+        case .downloading(_, let p):
+            Text("下载 \(Int(p * 100))%")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+        case .verifying:
+            Text("SHA-256 校验…")
+                .font(.system(size: 10))
+                .foregroundStyle(AetherTheme.sky)
+        case .installed(let v):
+            Text("已更新 \(v)")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AetherTheme.emerald)
+        case .failed(let msg):
+            Text(msg)
+                .font(.system(size: 10))
+                .foregroundStyle(AetherTheme.coral)
+                .lineLimit(1)
+        case .idle:
+            EmptyView()
         }
     }
 
@@ -337,9 +534,80 @@ struct EngineTabView: View {
                         set: { store.showMenuBarSpeed = $0 }
                     )
                 )
+
+                Divider().opacity(0.35)
+
+                preferenceToggleRow(
+                    title: "系统级全局快捷键",
+                    subtitle: "后台可用：⌃⌥⌘M 切换代理模式 · ⌃⌥⌘H 切换 IP 打码 · ⌃⌥⌘A 唤起主窗口",
+                    binding: Binding(
+                        get: { store.globalHotKeysEnabled },
+                        set: { store.globalHotKeysEnabled = $0 }
+                    )
+                )
+
+                Divider().opacity(0.35)
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("完整配置备份与恢复")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("一键备份或迁移订阅、双内核偏好、自定义规则与所有防护策略")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("导出备份") { exportFullBackup() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("恢复备份") { importFullBackup() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func exportFullBackup() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "aether-full-backup.json"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try store.exportFullBackupData()
+            try data.write(to: url, options: .atomic)
+            store.showToast("已导出完整配置备份到 \(url.lastPathComponent)")
+        } catch {
+            store.showToast("备份失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func importFullBackup() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                let data = try Data(contentsOf: url)
+                try await store.importFullBackupData(data)
+            } catch {
+                store.showToast("恢复备份失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    private func pickLocalYAMLFile() {
+        let panel = NSOpenPanel()
+        var types: [UTType] = []
+        if let yamlType = UTType(filenameExtension: "yaml") { types.append(yamlType) }
+        if let ymlType = UTType(filenameExtension: "yml") { types.append(ymlType) }
+        panel.allowedContentTypes = types.isEmpty ? [.plainText] : types
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await store.importLocalYAML(from: url) }
     }
 
     private func preferenceToggleRow(title: String, subtitle: String, binding: Binding<Bool>) -> some View {
@@ -479,7 +747,22 @@ struct EngineTabView: View {
                 HStack {
                     Text("订阅")
                         .font(.system(size: 14, weight: .semibold))
+                    Text("支持 clash:// 一键导入与拖入本地 .yaml")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
                     Spacer()
+                    Button {
+                        pickLocalYAMLFile()
+                    } label: {
+                        Label("导入本地 YAML", systemImage: "doc.badge.plus")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(Capsule().fill(AetherTheme.cardFill))
+                    }
+                    .buttonStyle(.plain)
+
                     HStack(spacing: 6) {
                         Text("自动更新")
                             .font(.system(size: 11))
@@ -622,6 +905,41 @@ struct EngineTabView: View {
                     .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(isSel ? AetherTheme.emeraldSoft.opacity(0.6) : AetherTheme.cardFill))
                 }
             }
+        }
+        .overlay {
+            if isDroppingYAML {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(AetherTheme.emerald, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(AetherTheme.emerald.opacity(0.08)))
+                    .overlay(
+                        Label("松开以导入本地 YAML 配置文件", systemImage: "arrow.down.doc.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(AetherTheme.emerald)
+                    )
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDroppingYAML) { providers in
+            guard let provider = providers.first else { return false }
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                let resolvedURL: URL?
+                if let url = item as? URL {
+                    resolvedURL = url
+                } else if let data = item as? Data, let str = String(data: data, encoding: .utf8) {
+                    resolvedURL = URL(string: str)
+                } else {
+                    resolvedURL = nil
+                }
+                guard let url = resolvedURL else { return }
+                let ext = url.pathExtension.lowercased()
+                Task { @MainActor in
+                    if ext == "yaml" || ext == "yml" {
+                        await store.importLocalYAML(from: url)
+                    } else {
+                        store.showToast("仅支持拖入 .yaml 或 .yml 配置文件", isError: true)
+                    }
+                }
+            }
+            return true
         }
     }
 }

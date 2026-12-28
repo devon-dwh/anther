@@ -33,12 +33,17 @@ struct OverviewTabView: View {
             HStack(spacing: 8) {
                 Text("概览")
                     .font(.system(size: 20, weight: .bold, design: .rounded))
-                Text(store.coreVersion)
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(AetherTheme.cardFill))
+                HStack(spacing: 4) {
+                    Text(store.activeCoreKind.displayName)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(store.activeCoreKind == .concord ? AetherTheme.sky : AetherTheme.emerald)
+                    Text(store.coreVersion)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(AetherTheme.cardFill))
             }
 
             Spacer()
@@ -248,9 +253,14 @@ struct OverviewTabView: View {
             if !store.aiMatrixResults.isEmpty {
                 HStack(spacing: 7) {
                     ForEach(store.aiMatrixResults.prefix(4)) { probe in
+                        let dotColor: Color = switch probe.status {
+                        case .available: AetherTheme.emerald
+                        case .unsupportedRegion: AetherTheme.amber
+                        case .blocked, .timeout, .failed: AetherTheme.coral
+                        }
                         HStack(spacing: 3) {
                             Circle()
-                                .fill(probe.reachable ? AetherTheme.emerald : AetherTheme.coral)
+                                .fill(dotColor)
                                 .frame(width: 4.5, height: 4.5)
                             Text(probe.name)
                                 .font(.system(size: 9.5, weight: .medium))
@@ -543,21 +553,30 @@ private struct ExitHistoryAndAuditSheet: View {
             if !store.aiMatrixResults.isEmpty {
                 AetherFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                     ForEach(store.aiMatrixResults) { probe in
+                        let tint: Color = switch probe.status {
+                        case .available: AetherTheme.emerald
+                        case .unsupportedRegion: AetherTheme.amber
+                        case .blocked, .timeout, .failed: AetherTheme.coral
+                        }
                         HStack(spacing: 4) {
                             Circle()
-                                .fill(probe.reachable ? AetherTheme.emerald : AetherTheme.coral)
+                                .fill(tint)
                                 .frame(width: 5.5, height: 5.5)
                             Text(probe.name)
                                 .font(.system(size: 10.5, weight: .medium))
-                            if let ms = probe.latencyMs, probe.reachable {
+                            if probe.status == .available, let ms = probe.latencyMs {
                                 Text("\(ms) ms")
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(.secondary)
+                            } else {
+                                Text(probe.detail ?? probe.status.label)
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(tint)
                             }
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
-                        .background(Capsule().fill(probe.reachable ? AetherTheme.emeraldSoft : AetherTheme.coral.opacity(0.12)))
+                        .background(Capsule().fill(tint.opacity(0.12)))
                     }
                 }
             }

@@ -234,8 +234,10 @@ struct NodesTabView: View {
                             SmartCuratedNodeCard(
                                 pick: pick,
                                 nodeInfo: store.allProxies[pick.nodeName],
+                                unlockReport: store.nodeUnlockReports[pick.nodeName],
                                 isSelected: isActive,
                                 isTesting: store.testingNodes.contains(pick.nodeName),
+                                isProbingUnlock: store.probingUnlockNodes.contains(pick.nodeName),
                                 onSelect: {
                                     Task {
                                         if let targetGroup = store.orderedGroups.first(where: { $0.name == pick.targetGroupName }) {
@@ -247,6 +249,9 @@ struct NodesTabView: View {
                                 },
                                 onTest: {
                                     Task { await store.testDelay(for: pick.nodeName) }
+                                },
+                                onProbeUnlock: {
+                                    Task { await store.probeAIUnlock(forNode: pick.nodeName) }
                                 }
                             )
                         }
@@ -376,10 +381,22 @@ struct NodesTabView: View {
                                             .foregroundStyle(members.contains(manual) ? AetherTheme.emerald : .secondary)
                                             .lineLimit(1)
                                     } else if let now = group.now {
+                                        let isFallbackDegraded = group.type.lowercased() == "fallback"
+                                            && (group.all?.first != nil)
+                                            && (group.all?.first != now)
                                         Text("当前：\(now)")
                                             .font(.system(size: 11.5))
-                                            .foregroundStyle(AetherTheme.emerald)
+                                            .foregroundStyle(isFallbackDegraded ? AetherTheme.amber : AetherTheme.emerald)
                                             .lineLimit(1)
+                                        if isFallbackDegraded {
+                                            Text("主线降级 · 备线接管")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(AetherTheme.amber)
+                                                .padding(.horizontal, 6.5)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(AetherTheme.amber.opacity(0.14)))
+                                                .help("首选主线「\(group.all?.first ?? "")」暂不可达，已自动故障转移至「\(now)」")
+                                        }
                                     }
                                     Spacer()
                                     if !isParentUsingThisAutoGroup, let parent = owningParent {
@@ -421,17 +438,22 @@ struct NodesTabView: View {
                                             groupName: group.name,
                                             nodeName: member,
                                             nodeInfo: store.allProxies[member],
+                                            unlockReport: store.nodeUnlockReports[member],
                                             recommendedReason: recommendation?.nodeName == member ? recommendation?.reason : nil,
                                             isSelected: effectiveSelectedMember == member,
                                             selectionHint: isSelectorGroup
                                                 ? "单击切换「\(group.name)」为此节点"
                                                 : (parentSelector.map { "单击将「\($0.name)」切换为此节点" } ?? "自动策略组成员"),
                                             isTesting: store.testingNodes.contains(member),
+                                            isProbingUnlock: store.probingUnlockNodes.contains(member),
                                             onSelect: {
                                                 Task { await store.selectNode(in: group, node: member) }
                                             },
                                             onTest: {
                                                 Task { await store.testDelay(for: member) }
+                                            },
+                                            onProbeUnlock: {
+                                                Task { await store.probeAIUnlock(forNode: member) }
                                             }
                                         )
                                     }
@@ -476,8 +498,30 @@ struct NodesTabView: View {
         case "selector": return "手动选择"
         case "fallback": return "自动 · 故障转移"
         case "urltest": return "自动 · 测速择优"
+        case "smart": return "智能 · Smart"
         case "loadbalance": return "负载均衡"
         default: return type
+        }
+    }
+}
+
+// MARK: - Compact Per-Node AI Unlock Indicator Strip
+
+private struct NodeUnlockMiniStrip: View {
+    let report: NodeUnlockReport
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(report.results) { item in
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(item.reachable ? AetherTheme.emerald : AetherTheme.coral)
+                        .frame(width: 4.5, height: 4.5)
+                    Text(item.id == "antigravity" ? "AGY" : item.name)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(item.reachable ? .secondary : AetherTheme.coral.opacity(0.85))
+                }
+            }
         }
     }
 }
@@ -487,10 +531,13 @@ struct NodesTabView: View {
 private struct SmartCuratedNodeCard: View {
     let pick: NodeRecommender.CuratedNodePick
     let nodeInfo: MihomoProxyNode?
+    let unlockReport: NodeUnlockReport?
     let isSelected: Bool
     let isTesting: Bool
+    let isProbingUnlock: Bool
     let onSelect: () -> Void
     let onTest: () -> Void
+    let onProbeUnlock: () -> Void
 
     @State private var hovering = false
 
@@ -570,6 +617,11 @@ private struct SmartCuratedNodeCard: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
+
+                        if let unlockReport {
+                            NodeUnlockMiniStrip(report: unlockReport)
+                                .padding(.top, 2)
+                        }
                     }
 
                     Spacer(minLength: 2)
@@ -592,10 +644,26 @@ private struct SmartCuratedNodeCard: View {
                                 .padding(.vertical, 2.5)
                                 .background(RoundedRectangle(cornerRadius: 5).fill(AetherTheme.cardFill))
                         }
-                        Text(pick.targetGroupName)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
+
+                        Button(action: onProbeUnlock) {
+                            HStack(spacing: 3) {
+                                if isProbingUnlock {
+                                    ProgressView().controlSize(.mini).scaleEffect(0.6)
+                                } else {
+                                    Image(systemName: "checkmark.shield")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                }
+                                Text(isProbingUnlock ? "检测中" : "测解锁")
+                                    .font(.system(size: 9.5, weight: .medium))
+                            }
+                            .foregroundStyle(AetherTheme.emerald)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(AetherTheme.emeraldSoft))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isProbingUnlock)
+                        .help("单独检测此节点的 Claude / OpenAI / Gemini / Antigravity 解锁（不切换当前线路）")
 
                         Spacer()
 
@@ -662,19 +730,26 @@ private struct NodeGridCard: View {
     let groupName: String
     let nodeName: String
     let nodeInfo: MihomoProxyNode?
+    let unlockReport: NodeUnlockReport?
     let recommendedReason: String?
     let isSelected: Bool
     let selectionHint: String
     let isTesting: Bool
+    let isProbingUnlock: Bool
     let onSelect: () -> Void
     let onTest: () -> Void
+    let onProbeUnlock: () -> Void
 
     @State private var hovering = false
+
+    private var isLeafProxy: Bool {
+        nodeInfo?.isGroup != true && !["DIRECT", "REJECT", "REJECT-DROP"].contains(nodeName.uppercased())
+    }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             Button(action: onSelect) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(isSelected ? AetherTheme.emerald : Color.secondary.opacity(0.25))
@@ -693,15 +768,15 @@ private struct NodeGridCard: View {
                             .foregroundStyle(AetherTheme.amber)
                             .padding(.horizontal, 5.5)
                             .padding(.vertical, 1.5)
-                            .background(
-                                Capsule()
-                                    .fill(AetherTheme.amber.opacity(0.14))
-                                    .overlay(Capsule().strokeBorder(AetherTheme.amber.opacity(0.28), lineWidth: 0.5))
-                            )
+                            .background(Capsule().fill(AetherTheme.amber.opacity(0.14)))
                             .fixedSize()
                             .help("系统推荐：\(reason)")
                         }
                         Spacer(minLength: 0)
+                    }
+
+                    if let unlockReport {
+                        NodeUnlockMiniStrip(report: unlockReport)
                     }
 
                     HStack(spacing: 6) {
@@ -721,6 +796,9 @@ private struct NodeGridCard: View {
                                 .padding(.vertical, 1.5)
                                 .background(RoundedRectangle(cornerRadius: 4).fill(AetherTheme.cardFill))
                         }
+                        if isProbingUnlock {
+                            ProgressView().controlSize(.mini).scaleEffect(0.55)
+                        }
                         Spacer(minLength: 48)
                     }
                     .frame(minHeight: 18)
@@ -733,8 +811,8 @@ private struct NodeGridCard: View {
                         .overlay(
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .strokeBorder(
-                                    isSelected ? AetherTheme.emerald.opacity(0.45) : AetherTheme.hairline,
-                                    lineWidth: isSelected ? 1.0 : 0.6
+                                    isSelected ? AetherTheme.emerald.opacity(0.45) : Color.clear,
+                                    lineWidth: isSelected ? 1.0 : 0
                                 )
                         )
                 )
@@ -742,6 +820,13 @@ private struct NodeGridCard: View {
             }
             .buttonStyle(NodeCardPressStyle())
             .help(selectionHint)
+            .contextMenu {
+                Button { onSelect() } label: { Label("切换到此节点", systemImage: "checkmark.circle") }
+                Button { onTest() } label: { Label("测试延迟", systemImage: "gauge.with.dots.needle.67percent") }
+                if isLeafProxy {
+                    Button { onProbeUnlock() } label: { Label("检测 AI 解锁（不切线路）", systemImage: "checkmark.shield") }
+                }
+            }
 
             Button(action: onTest) {
                 DelayBadge(delay: nodeInfo?.latestDelay, isTesting: isTesting)

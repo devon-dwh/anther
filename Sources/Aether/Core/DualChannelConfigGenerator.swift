@@ -1,15 +1,24 @@
 import Foundation
+import CryptoKit
 
-/// Generates Aether's dual-channel zero-leak Mihomo configuration from a raw subscription YAML:
-/// - Channel 1 (`反重力·AI`): Locked to US Residential / AI nodes for Antigravity + AI Web/CLI + Google OAuth
-/// - Channel 2 (`日常海外`): Fast direct overseas nodes (default) or switchable to Residential for general browsing
-/// - Domestic (`DIRECT`): China domains, China IPs (no-resolve), LAN & loopback
-/// Works out-of-the-box for both dual-channel residential subscriptions and generic Clash/Mihomo subscriptions.
+/// Generates Aether's hardened Mihomo / Concord configuration from a raw subscription YAML:
+/// - Hosting mode `.dualChannel`:
+///   - Channel 1 (`反重力·AI`): Locked to US Residential / AI nodes via `fallback` (or `select`)
+///   - Channel 2 (`日常海外`): Fast overseas nodes for general browsing
+///   - Domestic (`DIRECT`): China domains, China IPs (no-resolve), LAN & loopback
+/// - Hosting mode `.preserveGroups`:
+///   - Preserves the subscription's own proxy-groups & rules while injecting hardened TUN/DNS/Sniffer,
+///     anti-leak DoH/QUIC rules, and user custom rules.
 enum DualChannelConfigGenerator {
     static let aiChannelGroup = "反重力·AI"
     static let aiAutoGroup = "渠道1择优"
     static let dailyChannelGroup = "日常海外"
     static let dailyFastGroup = "高速直连"
+
+    static func sha256Hex(of text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
 
     static let builtInAIProcesses: [String] = [
         "Antigravity", "Antigravity Helper", "language_server", "agy",
@@ -49,7 +58,10 @@ enum DualChannelConfigGenerator {
         socketPath: String,
         customRules: [CustomRuleItem] = [],
         policy: RulePolicySettings = RulePolicySettings(),
-        enableTun: Bool = true
+        enableTun: Bool = true,
+        coreKind: CoreKind = .mihomo,
+        httpControllerAddress: String? = nil,
+        controllerSecret: String? = nil
     ) async throws -> String {
         let activeRuleLines = customRules.filter(\.enabled).map(\.mihomoRuleString)
         let customRulesJSON = (try? String(data: JSONEncoder().encode(activeRuleLines), encoding: .utf8)) ?? "[]"
@@ -57,6 +69,9 @@ enum DualChannelConfigGenerator {
         let aiProcessesJSON = (try? String(data: JSONEncoder().encode(builtInAIProcesses), encoding: .utf8)) ?? "[]"
         let aiDomainsJSON = (try? String(data: JSONEncoder().encode(builtInAIDomains), encoding: .utf8)) ?? "[]"
         let enableTunArg = enableTun ? "true" : "false"
+        let coreKindArg = coreKind.rawValue
+        let httpCtlArg = httpControllerAddress ?? ""
+        let secretArg = controllerSecret ?? ""
 
         let rubyScript = #"""
 require 'yaml'
@@ -71,6 +86,9 @@ policy = JSON.parse(ARGV[3] || "{}")
 enable_tun = (ARGV[4] != "false")
 ai_processes = JSON.parse(ARGV[5] || "[]")
 ai_domains = JSON.parse(ARGV[6] || "[]")
+core_kind = (ARGV[7] || "mihomo").to_s.strip
+http_ctl = (ARGV[8] || "").to_s.strip
+ctl_secret = (ARGV[9] || "").to_s.strip
 raw_yaml = File.read(src, encoding: 'UTF-8')
 cfg = YAML.safe_load(raw_yaml, permitted_classes: [Symbol, Date, Time], aliases: true)
 raise "订阅 YAML 顶层必须是字典对象" unless cfg.is_a?(Hash)
@@ -88,6 +106,9 @@ ai_filter_custom = (policy["aiNodeFilterPattern"] || "").to_s.strip
 daily_filter_custom = (policy["dailyNodeFilterPattern"] || "").to_s.strip
 ai_strategy = (policy["aiStrategy"] || "fallback").to_s.strip
 ai_strategy = "fallback" unless ["fallback", "select"].include?(ai_strategy)
+hosting_mode = (policy["hostingMode"] || "dualChannel").to_s.strip
+hosting_mode = "dualChannel" unless ["dualChannel", "preserveGroups"].include?(hosting_mode)
+is_concord = (core_kind == "concord")
 
 def match_pattern_list(names, pattern)
   return [] if pattern.empty?
@@ -133,20 +154,23 @@ cfg["tcp-concurrent"] = true
 cfg["keep-alive-idle"] = 15
 cfg["keep-alive-interval"] = 15
 cfg["find-process-mode"] = "strict"
-cfg["external-controller"] = ""
-cfg["external-controller-unix"] = sock
+if is_concord
+  cfg.delete("external-controller-unix")
+  cfg["external-controller"] = http_ctl.empty? ? "127.0.0.1:19097" : http_ctl
+  cfg["secret"] = ctl_secret unless ctl_secret.empty?
+else
+  cfg["external-controller"] = ""
+  cfg.delete("secret")
+  cfg["external-controller-unix"] = sock
+end
 cfg["profile"] = { "store-selected" => true }
 
 # 3. Root TUN lockdown (macOS; disabled in unprivileged standalone mode)
-# MTU 1400 avoids fragmentation/PMTU blackholes over Hysteria2/WireGuard/PPPoE;
-# route-exclude-address preserves LAN, Docker, Tailscale (100.64.0.0/10), and link-local traffic.
-cfg["tun"] = {
+tun_cfg = {
   "enable" => enable_tun,
-  "stack" => "mixed",
   "auto-route" => enable_tun,
   "strict-route" => strict_route,
   "auto-detect-interface" => true,
-  "endpoint-independent-nat" => true,
   "dns-hijack" => ["any:53", "tcp://any:53"],
   "route-exclude-address" => [
     "192.168.0.0/16",
@@ -159,6 +183,11 @@ cfg["tun"] = {
   ],
   "mtu" => 1400
 }
+unless is_concord
+  tun_cfg["stack"] = "mixed"
+  tun_cfg["endpoint-independent-nat"] = true
+end
+cfg["tun"] = tun_cfg
 
 # 4. Sniffer
 cfg["sniffer"] = {
@@ -174,7 +203,7 @@ cfg["sniffer"] = {
   "skip-domain" => ["Mijia Cloud", "+.push.apple.com"]
 }
 
-# 5. Extract proxy names for Dual Channels (smart matching + safe fallback for ANY subscription)
+# 5. Proxies & TLS verification enforcement
 proxies = cfg["proxies"].is_a?(Array) ? cfg["proxies"] : []
 if enforce_tls_validation
   proxies.each do |p|
@@ -192,18 +221,91 @@ if enforce_tls_validation
     prov["override"] = ov
   end
 end
-has_vps11 = providers.key?("vps11")
 provider_names = providers.keys
+cfg["proxy-providers"] = providers unless providers.empty?
 
+if all_proxy_names.empty? && provider_names.empty?
+  STDERR.puts "订阅中未找到任何可用代理节点或 proxy-provider"
+  exit 2
+end
+
+existing_groups = cfg["proxy-groups"].is_a?(Array) ? cfg["proxy-groups"] : []
+
+if hosting_mode == "preserveGroups" && !existing_groups.empty?
+  # Preserve user's subscription proxy-groups; find primary selector for DNS/rule injection
+  primary_select = existing_groups.find { |g| g.is_a?(Hash) && g["type"].to_s.downcase == "select" && !["DIRECT", "REJECT"].include?(g["name"].to_s) }
+  primary_group_name = (primary_select && primary_select["name"]) || (existing_groups.first.is_a?(Hash) ? existing_groups.first["name"] : "PROXY")
+
+  # Remap Aether's dual-channel targets in custom rules to the subscription's primary group
+  mapped_custom_rules = custom_rules.map do |r|
+    r.to_s.gsub(",#{ai_group}", ",#{primary_group_name}").gsub(",#{daily_group}", ",#{primary_group_name}")
+  end
+
+  # Harden DNS while respecting preserved primary group
+  cfg["dns"] = {
+    "enable" => true,
+    "ipv6" => !block_ipv6,
+    "prefer-h3" => false,
+    "use-hosts" => true,
+    "use-system-hosts" => false,
+    "respect-rules" => true,
+    "enhanced-mode" => "fake-ip",
+    "fake-ip-range" => "198.18.0.1/16",
+    "fake-ip-filter-mode" => "blacklist",
+    "fake-ip-filter" => [
+      "*.lan", "*.local", "*.arpa",
+      "localhost.ptlogin2.qq.com",
+      "*.msftncsi.com", "www.msftconnecttest.com",
+      "time.*.com", "ntp.*.com",
+      "+.stun.*.*", "+.stun.*.*.*",
+      "+.weixin.qq.com", "+.wechat.com", "+.work.weixin.qq.com",
+      "+.qq.com", "+.qpic.cn", "+.qlogo.cn", "+.gtimg.cn", "+.tenpay.com",
+      "+.feishu.cn", "+.dingtalk.com"
+    ],
+    "default-nameserver" => ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+    "proxy-server-nameserver" => ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
+    "direct-nameserver" => ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
+    "direct-nameserver-follow-policy" => false,
+    "nameserver" => [
+      "https://cloudflare-dns.com/dns-query##{primary_group_name}",
+      "https://dns.google/dns-query##{primary_group_name}"
+    ],
+    "fallback" => []
+  }
+
+  prefix_rules = []
+  if block_doh
+    prefix_rules << "DOMAIN,chrome.cloudflare-dns.com,REJECT"
+    prefix_rules << "DOMAIN,mozilla.cloudflare-dns.com,REJECT"
+    prefix_rules << "DOMAIN,dns.nextdns.io,REJECT"
+    prefix_rules << "DOMAIN,doh.dns.apple.com,REJECT"
+    prefix_rules << "DOMAIN,mask.icloud.com,REJECT"
+    prefix_rules << "DOMAIN,mask-h2.icloud.com,REJECT"
+    prefix_rules << "DOMAIN,dns.quad9.net,REJECT"
+    prefix_rules << "DOMAIN,doh.opendns.com,REJECT"
+    prefix_rules << "AND,((NETWORK,tcp),(DST-PORT,853)),REJECT"
+    prefix_rules << "AND,((NETWORK,udp),(DST-PORT,853)),REJECT"
+  end
+  if block_quic
+    prefix_rules << "AND,((NETWORK,udp),(DST-PORT,443)),REJECT"
+  end
+  mapped_custom_rules.each { |r| prefix_rules << r unless r.to_s.strip.empty? }
+  existing_rules = cfg["rules"].is_a?(Array) ? cfg["rules"] : ["MATCH,#{primary_group_name}"]
+  cfg["rules"] = (prefix_rules + existing_rules).uniq
+  puts YAML.dump(cfg)
+  exit 0
+end
+
+# 6. Dual-Channel Grouping (generic smart matching + safe fallback for ANY subscription)
 ch1_nodes = []
 if !ai_filter_custom.empty?
   ch1_nodes = match_pattern_list(all_proxy_names, ai_filter_custom)
 end
 if ch1_nodes.empty?
-  ch1_nodes = all_proxy_names.select { |n| n.include?("美国家宽【渠道1】") }
+  ch1_nodes = all_proxy_names.select { |n| n =~ /家宽|住宅|双ISP|ISP|Residential|Static|静态|原生/i }
 end
 if ch1_nodes.empty?
-  ch1_nodes = all_proxy_names.select { |n| n =~ /家宽|住宅|ISP|Static|静态|美国|US|🇺🇸/i }
+  ch1_nodes = all_proxy_names.select { |n| n =~ /美国|US|🇺🇸|America|United\s*States|Los\s*Angeles|San\s*Jose|Seattle|Virginia|Ashburn/i }
 end
 if ch1_nodes.empty? && !all_proxy_names.empty?
   ch1_nodes = all_proxy_names
@@ -214,19 +316,8 @@ if !daily_filter_custom.empty?
   direct_vps_nodes = match_pattern_list(all_proxy_names, daily_filter_custom)
 end
 if direct_vps_nodes.empty?
-  direct_vps_nodes = all_proxy_names.select { |n| n.include?("美国VPS直连") }
-end
-if direct_vps_nodes.empty?
   non_ch1 = all_proxy_names - ch1_nodes
   direct_vps_nodes = non_ch1.empty? ? all_proxy_names : non_ch1
-end
-
-# Preserve all proxy-providers (never drop third-party providers when vps11 exists)
-cfg["proxy-providers"] = providers unless providers.empty?
-
-if all_proxy_names.empty? && provider_names.empty?
-  STDERR.puts "订阅中未找到任何可用代理节点或 proxy-provider"
-  exit 2
 end
 
 # Pin AI traffic to primary residential node via `fallback` (or manual `select` when configured)
@@ -240,10 +331,7 @@ ai_auto_def = {
   "lazy" => false
 }
 ai_auto_def["proxies"] = ch1_nodes unless ch1_nodes.empty?
-if has_vps11 && ai_filter_custom.empty?
-  ai_auto_def["use"] = ["vps11"]
-  ai_auto_def["filter"] = "家宽【渠道1】-HY2$"
-elsif ch1_nodes.empty? && !provider_names.empty?
+if ch1_nodes.empty? && !provider_names.empty?
   ai_auto_def["use"] = provider_names
   ai_auto_def["filter"] = ai_filter_custom unless ai_filter_custom.empty?
 end
@@ -254,10 +342,7 @@ ai_select_def = {
   "type" => "select",
   "proxies" => ai_select_members.uniq
 }
-if has_vps11 && ai_filter_custom.empty?
-  ai_select_def["use"] = ["vps11"]
-  ai_select_def["filter"] = "家宽【渠道1】-HY2$"
-elsif ch1_nodes.empty? && !provider_names.empty?
+if ch1_nodes.empty? && !provider_names.empty?
   ai_select_def["use"] = provider_names
   ai_select_def["filter"] = ai_filter_custom unless ai_filter_custom.empty?
 end
@@ -265,7 +350,7 @@ end
 daily_fast_proxies = direct_vps_nodes.empty? ? ch1_nodes : direct_vps_nodes
 daily_fast_def = {
   "name" => daily_fast,
-  "type" => "url-test",
+  "type" => is_concord ? "smart" : "url-test",
   "url" => "https://www.gstatic.com/generate_204",
   "expected-status" => 204,
   "interval" => 120,
@@ -274,10 +359,7 @@ daily_fast_def = {
   "lazy" => false
 }
 daily_fast_def["proxies"] = daily_fast_proxies unless daily_fast_proxies.empty?
-if has_vps11 && daily_filter_custom.empty? && !direct_vps_nodes.empty?
-  daily_fast_def["use"] = ["vps11"]
-  daily_fast_def["filter"] = "美国直连-HY2$"
-elsif daily_fast_proxies.empty? && !provider_names.empty?
+if daily_fast_proxies.empty? && !provider_names.empty?
   daily_fast_def["use"] = provider_names
   daily_fast_def["filter"] = daily_filter_custom unless daily_filter_custom.empty?
 end
@@ -287,10 +369,7 @@ daily_select_def = {
   "type" => "select",
   "proxies" => ([daily_fast, ai_group] + direct_vps_nodes + ["DIRECT"]).uniq
 }
-if has_vps11 && daily_filter_custom.empty? && !direct_vps_nodes.empty?
-  daily_select_def["use"] = ["vps11"]
-  daily_select_def["filter"] = "美国直连-HY2$"
-elsif daily_fast_proxies.empty? && !provider_names.empty?
+if daily_fast_proxies.empty? && !provider_names.empty?
   daily_select_def["use"] = provider_names
   daily_select_def["filter"] = daily_filter_custom unless daily_filter_custom.empty?
 end
@@ -302,7 +381,7 @@ cfg["proxy-groups"] = [
   daily_fast_def
 ]
 
-# 6. Zero-leak Dual-Channel DNS
+# 7. Zero-leak Dual-Channel DNS
 ai_dns_servers = [
   "https://cloudflare-dns.com/dns-query##{ai_group}",
   "https://dns.google/dns-query##{ai_group}"
@@ -360,7 +439,7 @@ cfg["dns"] = {
   "fallback" => []
 }
 
-# 7. Rule Providers (MetaCubeX .mrs)
+# 8. Rule Providers (MetaCubeX .mrs)
 cfg["rule-providers"] = {
   "private-domain" => {
     "type" => "http", "behavior" => "domain", "format" => "mrs",
@@ -406,7 +485,7 @@ cfg["rule-providers"] = {
   }
 }
 
-# 8. Dual-Channel Rules (injected from Swift single source of truth)
+# 9. Dual-Channel Rules (injected from Swift single source of truth)
 rules = [
   "RULE-SET,private-domain,DIRECT",
   "RULE-SET,private-ip,DIRECT,no-resolve"
@@ -442,7 +521,12 @@ puts YAML.dump(cfg)
 
         let result = try await ProcessRunner.run(
             executable: "/usr/bin/ruby",
-            arguments: ["-e", rubyScript, sourcePath, socketPath, customRulesJSON, policyJSON, enableTunArg, aiProcessesJSON, aiDomainsJSON]
+            arguments: [
+                "-e", rubyScript,
+                sourcePath, socketPath, customRulesJSON, policyJSON,
+                enableTunArg, aiProcessesJSON, aiDomainsJSON,
+                coreKindArg, httpCtlArg, secretArg
+            ]
         )
 
         guard result.status == 0, !result.stdout.isEmpty else {
@@ -452,6 +536,28 @@ puts YAML.dump(cfg)
             ])
         }
         return result.stdout
+    }
+
+    /// Validates that a local or imported YAML file is a safe Clash/Mihomo dictionary containing proxies or providers.
+    static func validateSubscriptionYAML(at path: String) async throws {
+        let rubyScript = #"""
+require 'yaml'
+require 'date'
+require 'time'
+raw = File.read(ARGV[0], encoding: 'UTF-8')
+cfg = YAML.safe_load(raw, permitted_classes: [Symbol, Date, Time], aliases: true)
+raise "YAML 顶层必须是键值对字典" unless cfg.is_a?(Hash)
+proxies = cfg["proxies"].is_a?(Array) ? cfg["proxies"] : []
+providers = cfg["proxy-providers"].is_a?(Hash) ? cfg["proxy-providers"] : {}
+raise "未在配置中找到 proxies 或 proxy-providers 节点定义" if proxies.empty? && providers.empty?
+"""#
+        let res = try await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-e", rubyScript, path])
+        guard res.status == 0 else {
+            let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "Aether", code: 422, userInfo: [
+                NSLocalizedDescriptionKey: "无效的代理 YAML 文件：\(err.isEmpty ? "格式解析失败" : err)"
+            ])
+        }
     }
 
     /// Counts how many inline proxies in a subscription disable TLS certificate verification (`skip-cert-verify: true`).

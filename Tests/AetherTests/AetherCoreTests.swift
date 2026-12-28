@@ -395,4 +395,187 @@ final class AetherCoreTests: XCTestCase {
         XCTAssertEqual(picked[2].nodeName, "美国VPS直连-CF", "Fastest reachable daily node should win daily primary")
         XCTAssertEqual(picked[3].role, .dailyBackup)
     }
+
+    func testYAMLGeneratorConcordModeUsesHTTPControllerAndSmartGroup() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("aether-test-concord-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let subYAML = """
+        proxies:
+          - name: "US-Residential-01"
+            type: ss
+            server: 1.2.3.4
+            port: 443
+            cipher: aes-128-gcm
+            password: secret
+          - name: "SG-Fast-01"
+            type: ss
+            server: 5.6.7.8
+            port: 443
+            cipher: aes-128-gcm
+            password: secret
+        """
+        try subYAML.write(to: tmp, atomically: true, encoding: .utf8)
+
+        let generated = try await DualChannelConfigGenerator.generateConfigYAML(
+            fromSourceProfilePath: tmp.path,
+            socketPath: "/var/run/aether/mihomo.sock",
+            enableTun: true,
+            coreKind: .concord,
+            httpControllerAddress: "127.0.0.1:19097",
+            controllerSecret: "deadbeef1234"
+        )
+
+        XCTAssertTrue(generated.contains("external-controller: 127.0.0.1:19097"))
+        XCTAssertTrue(generated.contains("secret: deadbeef1234"))
+        XCTAssertFalse(generated.contains("external-controller-unix"))
+        XCTAssertFalse(generated.contains("stack: mixed"))
+        XCTAssertFalse(generated.contains("endpoint-independent-nat"))
+        XCTAssertTrue(generated.contains("type: smart"))
+    }
+
+    func testYAMLGeneratorPreserveGroupsHostingMode() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("aether-test-preserve-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let subYAML = """
+        proxies:
+          - name: "JP-01"
+            type: ss
+            server: 1.2.3.4
+            port: 443
+            cipher: aes-128-gcm
+            password: secret
+        proxy-groups:
+          - name: "MyCustomProxy"
+            type: select
+            proxies: ["JP-01", "DIRECT"]
+        rules:
+          - DOMAIN-SUFFIX,example.com,MyCustomProxy
+          - MATCH,MyCustomProxy
+        """
+        try subYAML.write(to: tmp, atomically: true, encoding: .utf8)
+
+        var policy = RulePolicySettings()
+        policy.hostingMode = .preserveGroups
+        let custom = [CustomRuleItem(matchType: .domainSuffix, value: "claude.ai", target: .ai)]
+
+        let generated = try await DualChannelConfigGenerator.generateConfigYAML(
+            fromSourceProfilePath: tmp.path,
+            socketPath: "/tmp/test.sock",
+            customRules: custom,
+            policy: policy
+        )
+
+        XCTAssertTrue(generated.contains("MyCustomProxy"))
+        XCTAssertFalse(generated.contains("反重力·AI"))
+        XCTAssertTrue(generated.contains("DOMAIN-SUFFIX,claude.ai,MyCustomProxy"))
+        XCTAssertTrue(generated.contains("DOMAIN,doh.dns.apple.com,REJECT"))
+    }
+
+    func testLivePatchVsStructuralPolicyClassification() {
+        let base = RulePolicySettings()
+        var liveOnly = base
+        liveOnly.mixedPort = 7891
+        liveOnly.allowLan = true
+        liveOnly.blockIPv6 = false
+        XCTAssertTrue(liveOnly.matchesStructuralConfig(base))
+
+        var structural = base
+        structural.hostingMode = .preserveGroups
+        XCTAssertFalse(structural.matchesStructuralConfig(base))
+    }
+
+    func testCoreBinaryManagerChecksumVersionAndWhitelist() {
+        let sums = """
+        e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  concord-v0.1.1.3-aarch64-apple-darwin.tar.gz
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *other.tar.gz
+        """
+        XCTAssertEqual(
+            CoreBinaryManager.extractSHA256(fromSumsFile: sums, assetName: "concord-v0.1.1.3-aarch64-apple-darwin.tar.gz"),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        )
+        XCTAssertTrue(CoreBinaryManager.isSameOrNewer(local: "v1.19.36", remote: "v1.19.35"))
+        XCTAssertTrue(CoreBinaryManager.isSameOrNewer(local: "v0.1.1+3", remote: "v0.1.1+3"))
+        XCTAssertFalse(CoreBinaryManager.isSameOrNewer(local: "v1.19.30", remote: "v1.19.36"))
+        XCTAssertTrue(CoreBinaryManager.isAllowedDownloadURL(URL(string: "https://github.com/concord-net/concord/releases/download/v0.1.1+3/concord.tar.gz")!))
+        XCTAssertFalse(CoreBinaryManager.isAllowedDownloadURL(URL(string: "https://evil.example.com/concord.tar.gz")!))
+        XCTAssertFalse(CoreBinaryManager.isAllowedDownloadURL(URL(string: "http://github.com/concord")!))
+    }
+
+    func testExitProbeServiceSemanticAIUnlockClassification() {
+        let ok = ExitProbeService.classifyAIProbeResponse(serviceID: "claude", statusCode: 200, headers: [:], bodySnippet: "loc=US\ncolo=SJC", traceLoc: "US")
+        XCTAssertEqual(ok.status, .available)
+
+        let hk = ExitProbeService.classifyAIProbeResponse(serviceID: "claude", statusCode: 200, headers: [:], bodySnippet: "loc=HK\ncolo=HKG", traceLoc: "HK")
+        XCTAssertEqual(hk.status, .unsupportedRegion)
+
+        let cfChallenge = ExitProbeService.classifyAIProbeResponse(serviceID: "openai", statusCode: 403, headers: ["cf-mitigated": "challenge"], bodySnippet: "Just a moment...", traceLoc: "US")
+        XCTAssertEqual(cfChallenge.status, .blocked)
+
+        let geo451 = ExitProbeService.classifyAIProbeResponse(serviceID: "gemini", statusCode: 451, headers: [:], bodySnippet: "", traceLoc: nil)
+        XCTAssertEqual(geo451.status, .unsupportedRegion)
+    }
+
+    func testDNSLogParserAndURLSchemeParsing() {
+        let entry = MihomoLogEntry(type: "debug", payload: "[DNS] claude.ai --> [198.18.0.42] A")
+        let parsed = DNSLogParser.parseLogEntry(entry)
+        XCTAssertEqual(parsed?.domain, "claude.ai")
+        XCTAssertEqual(parsed?.isFakeIP, true)
+        XCTAssertEqual(parsed?.recordType, "A")
+
+        let url = URL(string: "clash://install-config?url=https%3A%2F%2Fsub.example.com%2Fprofile&name=MySub")!
+        let sub = DNSLogParser.parseSubscriptionURLScheme(url)
+        XCTAssertEqual(sub?.url, "https://sub.example.com/profile")
+        XCTAssertEqual(sub?.name, "MySub")
+
+        let invalid = URL(string: "https://sub.example.com/profile")!
+        XCTAssertNil(DNSLogParser.parseSubscriptionURLScheme(invalid))
+    }
+
+    func testFullBackupBundleRoundTrip() throws {
+        let bundle = FullBackupBundle(
+            version: 1,
+            exportedAt: Date(timeIntervalSince1970: 1_750_000_000),
+            preferredCore: .concord,
+            customRules: [CustomRuleItem(matchType: .domainSuffix, value: "anthropic.com", target: .ai)],
+            rulePolicy: RulePolicySettings(hostingMode: .preserveGroups),
+            subscriptions: [FullBackupBundle.SubscriptionBackupEntry(name: "SubA", url: "https://example.com/sub", localYAML: nil)],
+            ipDriftGuardEnabled: true,
+            maskIPAddresses: true,
+            showMenuBarSpeed: false,
+            subscriptionAutoUpdate: .every24Hours
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        let data = try enc.encode(bundle)
+        let restored = try dec.decode(FullBackupBundle.self, from: data)
+        XCTAssertEqual(restored.preferredCore, .concord)
+        XCTAssertEqual(restored.rulePolicy.hostingMode, .preserveGroups)
+        XCTAssertEqual(restored.subscriptions.first?.name, "SubA")
+    }
+
+    func testTarZipSlipGuardAndLocalYAMLValidation() async throws {
+        XCTAssertTrue(CoreBinaryManager.validateTarEntriesSafe("concord-v0.1.1/concord\nconcord-v0.1.1/LICENSE\n"))
+        XCTAssertFalse(CoreBinaryManager.validateTarEntriesSafe("../../Library/LaunchAgents/evil.plist\n"))
+        XCTAssertFalse(CoreBinaryManager.validateTarEntriesSafe("/usr/local/bin/evil\n"))
+
+        let badFile = FileManager.default.temporaryDirectory.appendingPathComponent("aether-bad-\(UUID().uuidString).yaml")
+        let goodFile = FileManager.default.temporaryDirectory.appendingPathComponent("aether-good-\(UUID().uuidString).yaml")
+        defer {
+            try? FileManager.default.removeItem(at: badFile)
+            try? FileManager.default.removeItem(at: goodFile)
+        }
+
+        try "hello: world\n".write(to: badFile, atomically: true, encoding: .utf8)
+        do {
+            try await DualChannelConfigGenerator.validateSubscriptionYAML(at: badFile.path)
+            XCTFail("Expected validation error for YAML without proxies/proxy-providers")
+        } catch {
+            // Expected
+        }
+
+        try "proxies:\n  - name: US-1\n    type: ss\n    server: 1.1.1.1\n    port: 443\n".write(to: goodFile, atomically: true, encoding: .utf8)
+        try await DualChannelConfigGenerator.validateSubscriptionYAML(at: goodFile.path)
+    }
 }

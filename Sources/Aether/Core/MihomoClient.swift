@@ -42,9 +42,24 @@ final class MihomoClient: Sendable {
         session.invalidateAndCancel()
     }
 
-    /// Returns all candidate Unix socket paths in priority order (prefers Aether's own TUN daemon first),
-    /// filtering out stale socket files that are not actually listening.
+    /// Returns all candidate controller endpoints in priority order (prefers Aether's own TUN daemon first,
+    /// supporting both Mihomo Unix sockets and Concord loopback+secret metadata).
     static func discoverActiveEndpoints() -> [ControllerEndpoint] {
+        var reachable: [ControllerEndpoint] = []
+
+        // 0. Check Aether's own daemon controller metadata first (covers Concord HTTP+secret & Mihomo Unix)
+        if let meta = DaemonManager.readControllerMeta(), let ep = meta.endpoint {
+            switch ep {
+            case .unixSocket(let path):
+                if FileManager.default.fileExists(atPath: path),
+                   UnixSocketHTTPClient(socketPath: path).isReachable(timeoutSec: 1) {
+                    reachable.append(ep)
+                }
+            case .http:
+                reachable.append(ep)
+            }
+        }
+
         let uid = getuid()
         let candidates = [
             DaemonManager.daemonSocketPath,
@@ -54,10 +69,11 @@ final class MihomoClient: Sendable {
             "/tmp/verge-mihomo.sock",
             "/tmp/mihomo.sock"
         ]
-        var reachable: [ControllerEndpoint] = []
         for path in candidates where FileManager.default.fileExists(atPath: path) {
-            if UnixSocketHTTPClient(socketPath: path).isReachable(timeoutSec: 1) {
-                reachable.append(.unixSocket(path))
+            let ep = ControllerEndpoint.unixSocket(path)
+            if !reachable.contains(ep),
+               UnixSocketHTTPClient(socketPath: path).isReachable(timeoutSec: 1) {
+                reachable.append(ep)
             }
         }
         return reachable
@@ -111,6 +127,18 @@ final class MihomoClient: Sendable {
         _ = try await send(method: "PATCH", path: "/configs", body: body)
     }
 
+    /// Patches live runtime settings (`mixed-port`, `allow-lan`, `ipv6`, `mode`, etc.) in-place without full reload.
+    func patchRuntimeSettings(mixedPort: Int? = nil, allowLan: Bool? = nil, ipv6: Bool? = nil, mode: ProxyMode? = nil) async throws {
+        var dict: [String: Any] = [:]
+        if let mixedPort { dict["mixed-port"] = mixedPort }
+        if let allowLan { dict["allow-lan"] = allowLan }
+        if let ipv6 { dict["ipv6"] = ipv6 }
+        if let mode { dict["mode"] = mode.rawValue }
+        guard !dict.isEmpty else { return }
+        let body = try JSONSerialization.data(withJSONObject: dict)
+        _ = try await send(method: "PATCH", path: "/configs", body: body)
+    }
+
     func fetchProxies() async throws -> (proxies: [String: MihomoProxyNode], providerNames: [String]) {
         async let proxiesData = send(method: "GET", path: "/proxies")
         async let providersData: Data? = try? await send(method: "GET", path: "/providers/proxies")
@@ -150,16 +178,44 @@ final class MihomoClient: Sendable {
         _ = try await send(method: "PUT", path: "/proxies/\(encoded)", body: body)
     }
 
-    func testDelay(node: String, url: String = "https://www.gstatic.com/generate_204", timeoutMs: Int = 4500) async throws -> Int {
+    func testDelay(
+        node: String,
+        url: String = "https://www.gstatic.com/generate_204",
+        timeoutMs: Int = 4500,
+        expectedStatus: String? = nil
+    ) async throws -> Int {
         let encodedNode = node.percentEncodedComponent
         let encodedURL = url.percentEncodedComponent
+        var path = "/proxies/\(encodedNode)/delay?timeout=\(timeoutMs)&url=\(encodedURL)"
+        if let expectedStatus, !expectedStatus.isEmpty {
+            path += "&expected=\(expectedStatus.percentEncodedComponent)"
+        }
         let data = try await send(
             method: "GET",
-            path: "/proxies/\(encodedNode)/delay?timeout=\(timeoutMs)&url=\(encodedURL)",
-            timeoutSec: 7
+            path: path,
+            timeoutSec: max(7, (timeoutMs / 1000) + 3)
         )
         let res = try JSONDecoder().decode(MihomoDelayResponse.self, from: data)
         return res.delay ?? 0
+    }
+
+    struct DNSQueryAPIResponse: Codable, Sendable {
+        struct Answer: Codable, Sendable {
+            let name: String?
+            let type: Int?
+            let TTL: Int?
+            let data: String?
+        }
+        let Status: Int?
+        let Answer: [Answer]?
+    }
+
+    /// Queries the active core's built-in DNS resolver (`GET /dns/query`) for instant Fake-IP / leak diagnostics.
+    func queryDNS(domain: String, type: String = "A") async throws -> DNSQueryAPIResponse {
+        let encodedName = domain.percentEncodedComponent
+        let encodedType = type.percentEncodedComponent
+        let data = try await send(method: "GET", path: "/dns/query?name=\(encodedName)&type=\(encodedType)", timeoutSec: 6)
+        return try JSONDecoder().decode(DNSQueryAPIResponse.self, from: data)
     }
 
     func fetchConnections() async throws -> MihomoConnectionsSnapshot {

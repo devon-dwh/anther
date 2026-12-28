@@ -1,13 +1,37 @@
 import Foundation
 
+struct DaemonControllerMeta: Codable, Equatable, Sendable {
+    let core: String
+    let transport: String
+    let socket: String?
+    let host: String?
+    let port: Int?
+    let secret: String?
+
+    var coreKind: CoreKind {
+        CoreKind(rawValue: core) ?? .mihomo
+    }
+
+    var endpoint: ControllerEndpoint? {
+        if transport == "http", let host, let port {
+            return .http(host: host, port: port, secret: secret)
+        }
+        if let socket, !socket.isEmpty {
+            return .unixSocket(socket)
+        }
+        return nil
+    }
+}
+
 /// Manages Aether's legitimate, transparent macOS LaunchDaemon (`com.jisoo.aether.daemon`)
-/// for root-level TUN networking with zero dependency on Clash Verge.
+/// for root-level TUN networking with dual-core support (Mihomo & Concord).
 final class DaemonManager: Sendable {
     static let daemonLabel = "com.jisoo.aether.daemon"
     static let plistPath = "/Library/LaunchDaemons/com.jisoo.aether.daemon.plist"
     static let systemDir = "/Library/Application Support/Aether"
     static let runtimeConfigPath = "/Library/Application Support/Aether/runtime/config.yaml"
     static let daemonSocketPath = "/var/run/aether/mihomo.sock"
+    static let daemonMetaPath = "/var/run/aether/controller.json"
 
     var isInstalled: Bool {
         FileManager.default.fileExists(atPath: Self.plistPath)
@@ -16,6 +40,11 @@ final class DaemonManager: Sendable {
     var isSocketAvailable: Bool {
         FileManager.default.fileExists(atPath: Self.daemonSocketPath)
             && UnixSocketHTTPClient(socketPath: Self.daemonSocketPath).isReachable(timeoutSec: 1)
+    }
+
+    static func readControllerMeta() -> DaemonControllerMeta? {
+        guard let data = FileManager.default.contents(atPath: daemonMetaPath) else { return nil }
+        return try? JSONDecoder().decode(DaemonControllerMeta.self, from: data)
     }
 
     /// Persists hot-reloaded YAML directly to the daemon runtime config if owned by current user.
@@ -48,13 +77,31 @@ final class DaemonManager: Sendable {
     }
 
     /// Runs the transparent install script via macOS native admin authorization dialog.
-    func installAndStartDaemon(stagedConfigPath: String) async throws -> String {
+    /// Computes SHA-256 of any custom/updated core binary beforehand so the root installer verifies it post-copy (zero TOCTOU).
+    /// Controller secrets are read directly from the 0600 staged config file — never exposed in process arguments (`ps aux`).
+    func installAndStartDaemon(
+        stagedConfigPath: String,
+        coreKind: CoreKind = .mihomo,
+        binaryOverridePath: String? = nil
+    ) async throws -> String {
         guard let installer = scriptPath(named: "install-daemon.sh") else {
             throw NSError(domain: "Aether", code: 404, userInfo: [NSLocalizedDescriptionKey: "未找到安装脚本 install-daemon.sh"])
         }
         let uid = getuid()
-        let cmd = "\(Self.shellQuote(installer)) \(Self.shellQuote(stagedConfigPath)) \(Self.shellQuote(String(uid)))"
-        return try await runWithAdminPrivileges(shellCommand: cmd)
+        var args = [
+            Self.shellQuote(installer),
+            Self.shellQuote(stagedConfigPath),
+            Self.shellQuote(String(uid)),
+            Self.shellQuote(coreKind.rawValue)
+        ]
+
+        if let binPath = binaryOverridePath, !binPath.isEmpty {
+            let digest = try CoreBinaryManager.sha256Hex(ofFileAt: binPath)
+            args.append(Self.shellQuote(binPath))
+            args.append(Self.shellQuote(digest))
+        }
+
+        return try await runWithAdminPrivileges(shellCommand: args.joined(separator: " "))
     }
 
     /// Cleanly unloads and removes the LaunchDaemon via macOS native admin authorization dialog.

@@ -1,6 +1,14 @@
 import SwiftUI
 import AppKit
 
+private enum ConnectionsSubTab: String, CaseIterable, Identifiable {
+    case active = "实时连接"
+    case recent = "最近请求"
+    case dns = "DNS 查询"
+
+    var id: String { rawValue }
+}
+
 private enum ConnectionChannelFilter: String, CaseIterable, Identifiable {
     case all = "全部"
     case ai = "反重力·AI"
@@ -31,10 +39,14 @@ private struct ProcessConnectionGroup: Identifiable {
 
 struct ConnectionsTabView: View {
     @Environment(ProxyStore.self) private var store
+    @State private var subTab: ConnectionsSubTab = .active
     @State private var filterText = ""
     @State private var channelFilter: ConnectionChannelFilter = .all
     @State private var sortMode: ConnectionSortMode = .traffic
     @State private var groupByProcess = false
+    @State private var dnsQueryInput = ""
+    @State private var dnsQueryType = "A"
+    @Namespace private var connTabNS
 
     private static let aiChainTokens: Set<String> = [
         DualChannelConfigGenerator.aiChannelGroup,
@@ -139,108 +151,229 @@ struct ConnectionsTabView: View {
         }
     }
 
+    private var filteredRecent: [ClosedConnectionRecord] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.recentClosedConnections }
+        return store.recentClosedConnections.filter {
+            $0.host.lowercased().contains(q)
+                || ($0.process?.lowercased().contains(q) ?? false)
+                || $0.rule.lowercased().contains(q)
+                || $0.chain.lowercased().contains(q)
+        }
+    }
+
+    private var filteredDNS: [DNSQueryRecord] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.dnsQueryLogs }
+        return store.dnsQueryLogs.filter {
+            $0.domain.lowercased().contains(q)
+                || $0.answer.lowercased().contains(q)
+                || $0.upstream.lowercased().contains(q)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 9) {
+            VStack(spacing: 10) {
+                // Header + 3-Segment View Switcher (Live / Recent / DNS)
+                HStack(spacing: 12) {
+                    Text("连接")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+
+                    AetherGlassContainer(spacing: 4) {
+                        HStack(spacing: 3) {
+                            ForEach(ConnectionsSubTab.allCases) { tab in
+                                let isSel = subTab == tab
+                                Button {
+                                    withAnimation(AetherTheme.springSnappy) {
+                                        subTab = tab
+                                    }
+                                } label: {
+                                    HStack(spacing: 4.5) {
+                                        Text(tab.rawValue)
+                                            .font(.system(size: 11.5, weight: isSel ? .semibold : .medium))
+                                        Text("\(subTabCount(tab))")
+                                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(isSel ? AetherTheme.emerald : .secondary)
+                                    }
+                                    .foregroundStyle(isSel ? Color.primary : Color.secondary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5.5)
+                                    .background {
+                                        if isSel {
+                                            Capsule()
+                                                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.95))
+                                                .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+                                                .matchedGeometryEffect(id: "conn_subtab", in: connTabNS)
+                                        }
+                                    }
+                                    .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(3)
+                        .aetherGlassControl(in: Capsule(), interactive: false)
+                    }
+
+                    Spacer()
+                }
+
                 AetherGlassContainer(spacing: 8) {
                     HStack(spacing: 8) {
                         HStack(spacing: 6) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
-                            TextField("过滤域名、进程、规则或链路…（右键可快速加规则）", text: $filterText)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 12.5))
+                            TextField(
+                                subTab == .dns ? "过滤域名、解析结果或上游 DNS…" : "过滤域名、进程、规则或链路…（右键可快速加规则）",
+                                text: $filterText
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(
                             Capsule()
                                 .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
-                                .overlay(Capsule().strokeBorder(AetherTheme.specularRim, lineWidth: 0.7))
                         )
 
-                        Button {
-                            withAnimation(AetherTheme.springSnappy) {
-                                groupByProcess.toggle()
+                        if subTab == .active {
+                            Button {
+                                withAnimation(AetherTheme.springSnappy) {
+                                    groupByProcess.toggle()
+                                }
+                            } label: {
+                                Label("按进程", systemImage: groupByProcess ? "square.stack.3d.up.fill" : "square.stack.3d.up")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(groupByProcess ? AetherTheme.emerald : .secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .aetherGlassControl(in: Capsule(), tint: groupByProcess ? AetherTheme.emerald : nil, interactive: true)
                             }
-                        } label: {
-                            Label("按进程", systemImage: groupByProcess ? "square.stack.3d.up.fill" : "square.stack.3d.up")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(groupByProcess ? AetherTheme.emerald : .secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .aetherGlassControl(in: Capsule(), tint: groupByProcess ? AetherTheme.emerald : nil, interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .help("按应用进程聚合查看各通道流量")
+                            .buttonStyle(.plain)
+                            .help("按应用进程聚合查看各通道流量")
 
-                        Menu {
-                            ForEach(ConnectionSortMode.allCases) { mode in
-                                Button {
-                                    sortMode = mode
-                                } label: {
-                                    if mode == sortMode {
-                                        Label(mode.rawValue, systemImage: "checkmark")
-                                    } else {
-                                        Text(mode.rawValue)
+                            Menu {
+                                ForEach(ConnectionSortMode.allCases) { mode in
+                                    Button {
+                                        sortMode = mode
+                                    } label: {
+                                        if mode == sortMode {
+                                            Label(mode.rawValue, systemImage: "checkmark")
+                                        } else {
+                                            Text(mode.rawValue)
+                                        }
                                     }
                                 }
+                            } label: {
+                                Label(sortMode.rawValue, systemImage: "arrow.up.arrow.down")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .aetherGlassControl(in: Capsule(), interactive: true)
                             }
-                        } label: {
-                            Label(sortMode.rawValue, systemImage: "arrow.up.arrow.down")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .aetherGlassControl(in: Capsule(), interactive: true)
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
 
-                        Button(role: .destructive) {
-                            Task { await store.closeAllConnections() }
-                        } label: {
-                            Label("断开全部", systemImage: "xmark.circle")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(AetherTheme.coral)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .aetherGlassControl(in: Capsule(), tint: AetherTheme.coral, interactive: true)
+                            Button(role: .destructive) {
+                                Task { await store.closeAllConnections() }
+                            } label: {
+                                Label("断开全部", systemImage: "xmark.circle")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(AetherTheme.coral)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .aetherGlassControl(in: Capsule(), tint: AetherTheme.coral, interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                        } else if subTab == .recent {
+                            Button {
+                                store.clearRecentConnections()
+                            } label: {
+                                Label("清空历史", systemImage: "trash")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .aetherGlassControl(in: Capsule(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                store.clearDNSQueryLogs()
+                            } label: {
+                                Label("清空记录", systemImage: "trash")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .aetherGlassControl(in: Capsule(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
 
-                // Channel filter pills strip
-                HStack(spacing: 6) {
-                    ForEach(ConnectionChannelFilter.allCases) { f in
-                        let isSel = channelFilter == f
-                        let tint = filterColor(f)
-                        Button {
-                            withAnimation(AetherTheme.springSnappy) {
-                                channelFilter = f
+                if subTab == .active {
+                    // Channel filter pills strip
+                    HStack(spacing: 6) {
+                        ForEach(ConnectionChannelFilter.allCases) { f in
+                            let isSel = channelFilter == f
+                            let tint = filterColor(f)
+                            Button {
+                                withAnimation(AetherTheme.springSnappy) {
+                                    channelFilter = f
+                                }
+                            } label: {
+                                Text(f.rawValue)
+                                    .font(.system(size: 11, weight: isSel ? .semibold : .medium))
+                                    .foregroundStyle(isSel ? tint : .secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        Capsule()
+                                            .fill(isSel ? tint.opacity(0.14) : AetherTheme.cardFill)
+                                    )
                             }
-                        } label: {
-                            Text(f.rawValue)
-                                .font(.system(size: 11, weight: isSel ? .semibold : .medium))
-                                .foregroundStyle(isSel ? tint : .secondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(
-                                    Capsule()
-                                        .fill(isSel ? tint.opacity(0.14) : AetherTheme.cardFill)
-                                        .overlay(
-                                            Capsule().strokeBorder(isSel ? tint.opacity(0.32) : AetherTheme.hairline, lineWidth: 0.6)
-                                        )
-                                )
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        Spacer()
+                        Text(groupByProcess ? "\(groupedByProcess.count) 个进程 · \(filtered.count) 条连接" : "\(filtered.count) 条连接")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Text(groupByProcess ? "\(groupedByProcess.count) 个进程 · \(filtered.count) 条连接" : "\(filtered.count) 条连接")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                } else if subTab == .dns {
+                    // On-demand instant DNS query bar for Fake-IP / leak verification
+                    HStack(spacing: 8) {
+                        TextField("输入域名即时查询内核 DNS（如 claude.ai / baidu.com）", text: $dnsQueryInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .onSubmit {
+                                Task { await store.performDNSLookup(domain: dnsQueryInput, type: dnsQueryType) }
+                            }
+                        Picker("", selection: $dnsQueryType) {
+                            Text("A").tag("A")
+                            Text("AAAA").tag("AAAA")
+                        }
+                        .labelsHidden()
+                        .frame(width: 72)
+                        Button {
+                            Task { await store.performDNSLookup(domain: dnsQueryInput, type: dnsQueryType) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if store.isDNSLookupBusy {
+                                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                                }
+                                Text("即时解析")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(AetherTheme.emerald)
+                        .disabled(dnsQueryInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.isDNSLookupBusy || !store.isConnected)
+                    }
                 }
             }
             .padding(.horizontal, 24)
@@ -249,47 +382,82 @@ struct ConnectionsTabView: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 7) {
-                    if groupByProcess {
-                        ForEach(groupedByProcess) { group in
-                            ProcessGroupRowView(
-                                group: group,
-                                maskIP: store.maskIPAddresses,
-                                onAddRule: { target in
-                                    guard group.processName != "系统 / 未知进程" else { return }
-                                    Task {
-                                        await store.addCustomRule(
-                                            matchType: .processName,
-                                            value: group.processName,
-                                            target: target,
-                                            applyImmediately: true
-                                        )
+                    switch subTab {
+                    case .active:
+                        if groupByProcess {
+                            ForEach(groupedByProcess) { group in
+                                ProcessGroupRowView(
+                                    group: group,
+                                    maskIP: store.maskIPAddresses,
+                                    onAddRule: { target in
+                                        guard group.processName != "系统 / 未知进程" else { return }
+                                        Task {
+                                            await store.addCustomRule(
+                                                matchType: .processName,
+                                                value: group.processName,
+                                                target: target,
+                                                applyImmediately: true
+                                            )
+                                        }
+                                    },
+                                    onCloseProcess: {
+                                        Task { await store.closeConnectionsForProcess(group.processName) }
                                     }
-                                },
-                                onCloseProcess: {
-                                    Task { await store.closeConnectionsForProcess(group.processName) }
-                                }
-                            )
+                                )
+                            }
+                        } else {
+                            ForEach(filtered) { conn in
+                                let sp = store.connectionSpeeds[conn.id] ?? (0, 0)
+                                ConnectionRowView(
+                                    conn: conn,
+                                    speedDown: sp.down,
+                                    speedUp: sp.up,
+                                    maskIP: store.maskIPAddresses,
+                                    onClose: {
+                                        Task { await store.closeConnection(id: conn.id) }
+                                    },
+                                    onAddRule: { matchType, value, target in
+                                        Task { await store.addCustomRule(matchType: matchType, value: value, target: target, applyImmediately: true) }
+                                    },
+                                    onCopyHost: { host in
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(host, forType: .string)
+                                        store.showToast("已复制：\(host)")
+                                    }
+                                )
+                            }
                         }
-                    } else {
-                        ForEach(filtered) { conn in
-                            let sp = store.connectionSpeeds[conn.id] ?? (0, 0)
-                            ConnectionRowView(
-                                conn: conn,
-                                speedDown: sp.down,
-                                speedUp: sp.up,
-                                maskIP: store.maskIPAddresses,
-                                onClose: {
-                                    Task { await store.closeConnection(id: conn.id) }
-                                },
-                                onAddRule: { matchType, value, target in
-                                    Task { await store.addCustomRule(matchType: matchType, value: value, target: target, applyImmediately: true) }
-                                },
-                                onCopyHost: { host in
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(host, forType: .string)
-                                    store.showToast("已复制：\(host)")
-                                }
+
+                    case .recent:
+                        if filteredRecent.isEmpty {
+                            emptyPlaceholder(
+                                icon: "clock.arrow.circlepath",
+                                title: "暂无已关闭连接记录",
+                                subtitle: "短连接关闭后会自动留存在内存环形缓冲（最多 300 条），方便排查一闪而过的请求"
                             )
+                        } else {
+                            ForEach(filteredRecent) { rec in
+                                RecentConnectionRowView(
+                                    record: rec,
+                                    maskIP: store.maskIPAddresses,
+                                    onAddRule: { matchType, value, target in
+                                        Task { await store.addCustomRule(matchType: matchType, value: value, target: target, applyImmediately: true) }
+                                    }
+                                )
+                            }
+                        }
+
+                    case .dns:
+                        if filteredDNS.isEmpty {
+                            emptyPlaceholder(
+                                icon: "network.badge.shield.half.filled",
+                                title: "正在监听 DNS 解析事件…",
+                                subtitle: "新发起的 DNS 解析会自动展示在此，也可在上方输入域名点击「即时解析」验证 Fake-IP 与分流"
+                            )
+                        } else {
+                            ForEach(filteredDNS) { rec in
+                                DNSQueryRowView(record: rec, maskIP: store.maskIPAddresses)
+                            }
                         }
                     }
                 }
@@ -297,6 +465,40 @@ struct ConnectionsTabView: View {
                 .padding(.bottom, 92)
             }
         }
+        .onChange(of: subTab) { _, next in
+            store.isWatchingDNSLogs = (next == .dns)
+        }
+        .onAppear {
+            store.isWatchingDNSLogs = (subTab == .dns)
+        }
+        .onDisappear {
+            store.isWatchingDNSLogs = false
+        }
+    }
+
+    private func subTabCount(_ tab: ConnectionsSubTab) -> Int {
+        switch tab {
+        case .active: return store.connections.count
+        case .recent: return store.recentClosedConnections.count
+        case .dns: return store.dnsQueryLogs.count
+        }
+    }
+
+    private func emptyPlaceholder(icon: String, title: String, subtitle: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 24))
+                .foregroundStyle(.secondary.opacity(0.6))
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+            Text(subtitle)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 54)
     }
 
     private func filterColor(_ f: ConnectionChannelFilter) -> Color {
@@ -548,5 +750,136 @@ private struct ConnectionRowView: View {
                 hovering = isHovering
             }
         }
+    }
+}
+
+// MARK: - Recent Closed Connection Row
+
+private struct RecentConnectionRowView: View {
+    let record: ClosedConnectionRecord
+    let maskIP: Bool
+    let onAddRule: (CustomRuleMatchType, String, CustomRuleTarget) -> Void
+
+    private var hasDomainHost: Bool {
+        !record.host.isEmpty && record.host.contains(".") && !CIDRMatcher.isValidIPv4(record.host)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(maskIP ? IPMasker.maskIfIP(record.host) : record.host)
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                    Text(record.network)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(AetherTheme.cardFill))
+                    if let proc = record.process, !proc.isEmpty {
+                        Text(proc)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(AetherTheme.cardFill))
+                    }
+                }
+                HStack(spacing: 8) {
+                    Text(record.rule)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text("•")
+                        .foregroundStyle(.quaternary)
+                    Text(record.chain)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(record.chain.contains("DIRECT") ? .secondary : AetherTheme.emerald)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(record.closedAt.formatted(date: .omitted, time: .standard))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                Text("↓ \(ByteFormatter.size(record.download))  ↑ \(ByteFormatter.size(record.upload))")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.62))
+        )
+        .contextMenu {
+            if hasDomainHost {
+                Button("域名加入「反重力·AI」通道") { onAddRule(.domainSuffix, record.host, .ai) }
+                Button("域名加入「日常海外」通道") { onAddRule(.domainSuffix, record.host, .daily) }
+                Button("域名加入直连 (DIRECT)") { onAddRule(.domainSuffix, record.host, .direct) }
+            }
+            if let proc = record.process, !proc.isEmpty {
+                Button("进程「\(proc)」加入「反重力·AI」") { onAddRule(.processName, proc, .ai) }
+                Button("进程「\(proc)」加入直连 (DIRECT)") { onAddRule(.processName, proc, .direct) }
+            }
+        }
+    }
+}
+
+// MARK: - DNS Query Diagnostic Row
+
+private struct DNSQueryRowView: View {
+    let record: DNSQueryRecord
+    let maskIP: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(record.domain)
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        .lineLimit(1)
+                    Text(record.recordType)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(AetherTheme.sky)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(AetherTheme.skySoft))
+                    Text(record.isFakeIP ? "Fake-IP" : "真实解析")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(record.isFakeIP ? AetherTheme.emerald : AetherTheme.amber)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(record.isFakeIP ? AetherTheme.emeraldSoft : AetherTheme.amber.opacity(0.14)))
+                }
+
+                Text(maskIP ? IPMasker.maskIfIP(record.answer) : record.answer)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(record.upstream)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(record.timestamp.formatted(date: .omitted, time: .standard))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.62))
+        )
     }
 }

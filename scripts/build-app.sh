@@ -92,6 +92,19 @@ cat > "${APP_DIR}/Contents/Info.plist" << PLIST
     <false/>
     <key>NSSupportsSuddenTermination</key>
     <false/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.jisoo.aether.subscription</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>clash</string>
+                <string>clashmeta</string>
+                <string>aether</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

@@ -510,68 +510,93 @@ struct RulesTabView: View {
 
             AetherCard(padding: 16, cornerRadius: 18) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("双通道节点匹配与策略（适配任意订阅）")
+                    Text("配置托管模式与双通道匹配（适配任意订阅）")
                         .font(.system(size: 14, weight: .semibold))
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("AI 通道自动选路策略")
+                            Text("订阅配置托管模式")
                                 .font(.system(size: 13, weight: .medium))
-                            Text("故障转移仅在断联时切换节点；手动锁定适合固定单条住宅 IP")
+                            Text(store.rulePolicy.hostingMode.description)
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 12)
                         Picker("", selection: Binding(
-                            get: { store.rulePolicy.aiStrategy },
-                            set: { v in store.updateRulePolicy { $0.aiStrategy = v } }
+                            get: { store.rulePolicy.hostingMode },
+                            set: { v in store.updateRulePolicy { $0.hostingMode = v } }
                         )) {
-                            ForEach(AIChannelStrategy.allCases) { s in
-                                Text(s.label).tag(s)
+                            ForEach(ConfigHostingMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
                             }
                         }
                         .labelsHidden()
                         .frame(width: 168)
                     }
 
-                    Divider().opacity(0.35)
+                    if store.rulePolicy.hostingMode == .dualChannel {
+                        Divider().opacity(0.35)
 
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("AI 通道节点关键词 / 正则")
-                                .font(.system(size: 13, weight: .medium))
-                            Text("留空自动匹配美国家宽 / US 节点，可填如：家宽|住宅|US")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("AI 通道自动选路策略")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("故障转移仅在断联时切换节点；手动锁定适合固定单条住宅 IP")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 12)
+                            Picker("", selection: Binding(
+                                get: { store.rulePolicy.aiStrategy },
+                                set: { v in store.updateRulePolicy { $0.aiStrategy = v } }
+                            )) {
+                                ForEach(AIChannelStrategy.allCases) { s in
+                                    Text(s.label).tag(s)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 168)
                         }
-                        Spacer(minLength: 12)
-                        TextField("自动识别", text: Binding(
-                            get: { store.rulePolicy.aiNodeFilterPattern },
-                            set: { v in store.updateRulePolicy { $0.aiNodeFilterPattern = v } }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .frame(width: 190)
-                    }
 
-                    Divider().opacity(0.35)
+                        Divider().opacity(0.35)
 
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("日常海外节点关键词 / 正则")
-                                .font(.system(size: 13, weight: .medium))
-                            Text("留空自动使用非 AI 节点，可填如：香港|日本|新加坡|直连")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("AI 通道节点关键词 / 正则")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("留空自动匹配美国家宽 / US 节点，可填如：家宽|住宅|US")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 12)
+                            TextField("自动识别", text: Binding(
+                                get: { store.rulePolicy.aiNodeFilterPattern },
+                                set: { v in store.updateRulePolicy { $0.aiNodeFilterPattern = v } }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .frame(width: 190)
                         }
-                        Spacer(minLength: 12)
-                        TextField("自动识别", text: Binding(
-                            get: { store.rulePolicy.dailyNodeFilterPattern },
-                            set: { v in store.updateRulePolicy { $0.dailyNodeFilterPattern = v } }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .frame(width: 190)
+
+                        Divider().opacity(0.35)
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("日常海外节点关键词 / 正则")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("留空自动使用非 AI 节点，可填如：香港|日本|新加坡|直连")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 12)
+                            TextField("自动识别", text: Binding(
+                                get: { store.rulePolicy.dailyNodeFilterPattern },
+                                set: { v in store.updateRulePolicy { $0.dailyNodeFilterPattern = v } }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .frame(width: 190)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -579,8 +604,16 @@ struct RulesTabView: View {
 
             AetherCard(padding: 16, cornerRadius: 18) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("本地代理端口与局域网共享")
-                        .font(.system(size: 14, weight: .semibold))
+                    HStack(spacing: 8) {
+                        Text("本地代理端口与局域网共享")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("支持零断流热更新")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(AetherTheme.emerald)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(AetherTheme.emeraldSoft))
+                    }
 
                     policyToggleRow(
                         title: "允许局域网设备连接（allow-lan）",

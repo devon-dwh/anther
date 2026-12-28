@@ -280,7 +280,7 @@ struct AetherBrandWatermark: View {
     }
 }
 
-/// Clean Apple HIG content card: translucent surface + subtle specular rim (no nested glass blur bloat).
+/// Clean Apple HIG content card: surface lightness hierarchy first, whisper-quiet edge (no nested glass blur bloat).
 struct AetherCard<Content: View>: View {
     var padding: CGFloat = 16
     var cornerRadius: CGFloat = 18
@@ -293,11 +293,11 @@ struct AetherCard<Content: View>: View {
             .padding(padding)
             .background(
                 ZStack {
-                    shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.66))
+                    shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.68))
                     if let accentTint {
                         shape.fill(
                             LinearGradient(
-                                colors: [accentTint.opacity(0.09), accentTint.opacity(0.01)],
+                                colors: [accentTint.opacity(0.085), accentTint.opacity(0.01)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
@@ -305,9 +305,9 @@ struct AetherCard<Content: View>: View {
                     }
                     shape.strokeBorder(
                         accentTint != nil
-                            ? LinearGradient(colors: [accentTint!.opacity(0.32), AetherTheme.hairline], startPoint: .topLeading, endPoint: .bottomTrailing)
-                            : AetherTheme.specularRim,
-                        lineWidth: 0.85
+                            ? LinearGradient(colors: [accentTint!.opacity(0.28), AetherTheme.hairline], startPoint: .topLeading, endPoint: .bottomTrailing)
+                            : LinearGradient(colors: [Color.primary.opacity(0.06), Color.primary.opacity(0.025)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: accentTint != nil ? 0.8 : 0.55
                     )
                 }
             )

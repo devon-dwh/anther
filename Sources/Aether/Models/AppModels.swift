@@ -31,6 +31,140 @@ enum EngineMode: String, CaseIterable, Identifiable, Codable, Sendable {
     var id: String { rawValue }
 }
 
+/// Supported proxy core engines for Aether's dual-core architecture.
+enum CoreKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case mihomo = "mihomo"
+    case concord = "concord"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .mihomo: return "Mihomo"
+        case .concord: return "Concord"
+        }
+    }
+
+    var badgeText: String {
+        switch self {
+        case .mihomo: return "Go · 稳定主力"
+        case .concord: return "Rust · 极致轻量"
+        }
+    }
+
+    var tagline: String {
+        switch self {
+        case .mihomo: return "百万级验证的经典内核，生态兼容性最佳"
+        case .concord: return "Rust 自研内核，内存占用更低，支持 smart 分组"
+        }
+    }
+
+    var githubRepo: String {
+        switch self {
+        case .mihomo: return "MetaCubeX/mihomo"
+        case .concord: return "concord-net/concord"
+        }
+    }
+
+    var binaryName: String { rawValue }
+}
+
+/// How Aether generates runtime config from a user's subscription YAML.
+enum ConfigHostingMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case dualChannel = "dualChannel"
+    case preserveGroups = "preserveGroups"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .dualChannel: return "AI 双通道托管"
+        case .preserveGroups: return "保留原订阅分组"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .dualChannel: return "自动拆分「反重力·AI」与「日常海外」双通道，适合防封号开箱即用"
+        case .preserveGroups: return "保留机场原有代理组结构，仅注入安全 DNS、防泄露防护与自定义规则"
+        }
+    }
+}
+
+enum AIMatrixStatus: String, Codable, Equatable, Sendable {
+    case available
+    case unsupportedRegion
+    case blocked
+    case timeout
+    case failed
+
+    var label: String {
+        switch self {
+        case .available: return "可用"
+        case .unsupportedRegion: return "地区受限"
+        case .blocked: return "风控拦截"
+        case .timeout: return "超时"
+        case .failed: return "不可达"
+        }
+    }
+
+    var isUsable: Bool { self == .available }
+}
+
+struct NodeUnlockReport: Identifiable, Equatable, Sendable {
+    var id: String { nodeName }
+    let nodeName: String
+    let checkedAt: Date
+    let results: [AIMatrixResult]
+    let exitIP: String?
+    let countryCode: String?
+    let isResidential: Bool?
+}
+
+struct ClosedConnectionRecord: Identifiable, Equatable, Sendable {
+    let id: String
+    let host: String
+    let process: String?
+    let rule: String
+    let chain: String
+    let upload: Int64
+    let download: Int64
+    let startedAt: String
+    let closedAt: Date
+    let network: String
+}
+
+struct DNSQueryRecord: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let domain: String
+    let recordType: String
+    let answer: String
+    let upstream: String
+    let isFakeIP: Bool
+    let rawPayload: String
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        domain: String,
+        recordType: String,
+        answer: String,
+        upstream: String,
+        isFakeIP: Bool,
+        rawPayload: String
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.domain = domain
+        self.recordType = recordType
+        self.answer = answer
+        self.upstream = upstream
+        self.isFakeIP = isFakeIP
+        self.rawPayload = rawPayload
+    }
+}
+
 enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
     case overview = "概览"
     case nodes = "节点"
@@ -193,6 +327,7 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
     var aiNodeFilterPattern: String = ""
     var dailyNodeFilterPattern: String = ""
     var aiStrategy: AIChannelStrategy = .fallback
+    var hostingMode: ConfigHostingMode = .dualChannel
 
     init(
         blockQUIC: Bool = true,
@@ -205,7 +340,8 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         mixedPort: Int = 7890,
         aiNodeFilterPattern: String = "",
         dailyNodeFilterPattern: String = "",
-        aiStrategy: AIChannelStrategy = .fallback
+        aiStrategy: AIChannelStrategy = .fallback,
+        hostingMode: ConfigHostingMode = .dualChannel
     ) {
         self.blockQUIC = blockQUIC
         self.blockDoH = blockDoH
@@ -218,6 +354,7 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         self.aiNodeFilterPattern = aiNodeFilterPattern
         self.dailyNodeFilterPattern = dailyNodeFilterPattern
         self.aiStrategy = aiStrategy
+        self.hostingMode = hostingMode
     }
 
     init(from decoder: Decoder) throws {
@@ -233,6 +370,20 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         self.aiNodeFilterPattern = (try? c.decode(String.self, forKey: .aiNodeFilterPattern)) ?? ""
         self.dailyNodeFilterPattern = (try? c.decode(String.self, forKey: .dailyNodeFilterPattern)) ?? ""
         self.aiStrategy = (try? c.decode(AIChannelStrategy.self, forKey: .aiStrategy)) ?? .fallback
+        self.hostingMode = (try? c.decode(ConfigHostingMode.self, forKey: .hostingMode)) ?? .dualChannel
+    }
+
+    /// Fields that can be patched in-place on a running core via `PATCH /configs` without regenerating YAML.
+    func matchesStructuralConfig(_ other: RulePolicySettings) -> Bool {
+        blockQUIC == other.blockQUIC
+            && blockDoH == other.blockDoH
+            && snifferEnabled == other.snifferEnabled
+            && strictRoute == other.strictRoute
+            && enforceTLSValidation == other.enforceTLSValidation
+            && aiNodeFilterPattern == other.aiNodeFilterPattern
+            && dailyNodeFilterPattern == other.dailyNodeFilterPattern
+            && aiStrategy == other.aiStrategy
+            && hostingMode == other.hostingMode
     }
 }
 
@@ -241,6 +392,25 @@ struct RulesBackupBundle: Codable, Sendable {
     let exportedAt: Date
     let customRules: [CustomRuleItem]
     let rulePolicy: RulePolicySettings
+}
+
+struct FullBackupBundle: Codable, Sendable {
+    struct SubscriptionBackupEntry: Codable, Sendable {
+        let name: String
+        let url: String
+        let localYAML: String?
+    }
+
+    let version: Int
+    let exportedAt: Date
+    let preferredCore: CoreKind
+    let customRules: [CustomRuleItem]
+    let rulePolicy: RulePolicySettings
+    let subscriptions: [SubscriptionBackupEntry]
+    let ipDriftGuardEnabled: Bool
+    let maskIPAddresses: Bool
+    let showMenuBarSpeed: Bool
+    let subscriptionAutoUpdate: SubscriptionAutoUpdateInterval
 }
 
 struct ExitHistoryRecord: Codable, Identifiable, Equatable, Sendable {
@@ -301,8 +471,25 @@ struct AIMatrixResult: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let reachable: Bool
+    let status: AIMatrixStatus
     let latencyMs: Int?
     let detail: String?
+
+    init(
+        id: String,
+        name: String,
+        reachable: Bool,
+        status: AIMatrixStatus? = nil,
+        latencyMs: Int?,
+        detail: String?
+    ) {
+        self.id = id
+        self.name = name
+        self.reachable = reachable
+        self.status = status ?? (reachable ? .available : .failed)
+        self.latencyMs = latencyMs
+        self.detail = detail
+    }
 }
 
 struct ToastBannerItem: Equatable, Sendable {

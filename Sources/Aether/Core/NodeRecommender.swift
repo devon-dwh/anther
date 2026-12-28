@@ -51,7 +51,7 @@ enum NodeRecommender {
     ]
 
     private static let residentialKeywords: [String] = [
-        "美国家宽【渠道1】", "家宽", "住宅", "双isp", "isp", "residential", "static", "静态", "原生"
+        "家宽", "住宅", "双isp", "isp", "residential", "static", "静态", "原生"
     ]
 
     private static let usKeywords: [String] = [
