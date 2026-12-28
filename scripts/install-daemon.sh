@@ -85,7 +85,7 @@ fi
 # Write controller metadata (owner-only 0600) by reading directly from 0600 config.yaml
 # (secret NEVER appears on any command line or in `ps aux`!)
 if [ "$CORE_KIND" = "concord" ]; then
-  /usr/bin/ruby -ryaml -rjson -rdate -rtime -e '
+  LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 /usr/bin/ruby -EUTF-8:UTF-8 -ryaml -rjson -rdate -rtime -e '
     cfg = YAML.safe_load(File.read(ARGV[0], encoding: "UTF-8"), permitted_classes: [Symbol, Date, Time], aliases: true)
     ctl = (cfg["external-controller"] || "127.0.0.1:19097").to_s
     host, port_str = ctl.split(":", 2)

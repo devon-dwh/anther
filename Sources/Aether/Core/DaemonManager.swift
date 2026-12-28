@@ -145,10 +145,23 @@ enum ProcessRunner {
         let stderr: String
     }
 
-    static func runSync(executable: String, arguments: [String]) throws -> Output {
+    static func runSync(executable: String, arguments: [String], environment: [String: String]? = nil) throws -> Output {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments
+
+        // macOS Finder/Dock/LaunchServices launches apps without LANG/LC_ALL (defaulting to C / US-ASCII),
+        // which causes /usr/bin/ruby (2.6) to reject UTF-8 literals. Always guarantee a UTF-8 locale.
+        var env = environment ?? ProcessInfo.processInfo.environment
+        let currentLang = env["LANG"] ?? ""
+        if currentLang.isEmpty || currentLang == "C" || currentLang == "POSIX" {
+            env["LANG"] = "en_US.UTF-8"
+        }
+        let currentLCAll = env["LC_ALL"] ?? ""
+        if currentLCAll.isEmpty || currentLCAll == "C" || currentLCAll == "POSIX" {
+            env["LC_ALL"] = "en_US.UTF-8"
+        }
+        proc.environment = env
 
         let outPipe = Pipe()
         let errPipe = Pipe()

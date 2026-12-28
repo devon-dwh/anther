@@ -258,6 +258,7 @@ final class StandaloneEngineManager: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: profilesYAML.path) else { return nil }
 
         let ruby = #"""
+# encoding: utf-8
 require 'yaml'
 require 'json'
 require 'date'
@@ -281,7 +282,7 @@ puts JSON.generate({
   "expire" => extra["expire"] || 0
 })
 """#
-        guard let result = try? await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-e", ruby, profilesYAML.path]),
+        guard let result = try? await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-EUTF-8:UTF-8", "-e", ruby, profilesYAML.path]),
               result.status == 0,
               let data = result.stdout.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

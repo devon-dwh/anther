@@ -74,6 +74,7 @@ enum DualChannelConfigGenerator {
         let secretArg = controllerSecret ?? ""
 
         let rubyScript = #"""
+# encoding: utf-8
 require 'yaml'
 require 'json'
 require 'date'
@@ -522,6 +523,7 @@ puts YAML.dump(cfg)
         let result = try await ProcessRunner.run(
             executable: "/usr/bin/ruby",
             arguments: [
+                "-EUTF-8:UTF-8",
                 "-e", rubyScript,
                 sourcePath, socketPath, customRulesJSON, policyJSON,
                 enableTunArg, aiProcessesJSON, aiDomainsJSON,
@@ -541,6 +543,7 @@ puts YAML.dump(cfg)
     /// Validates that a local or imported YAML file is a safe Clash/Mihomo dictionary containing proxies or providers.
     static func validateSubscriptionYAML(at path: String) async throws {
         let rubyScript = #"""
+# encoding: utf-8
 require 'yaml'
 require 'date'
 require 'time'
@@ -551,7 +554,7 @@ proxies = cfg["proxies"].is_a?(Array) ? cfg["proxies"] : []
 providers = cfg["proxy-providers"].is_a?(Hash) ? cfg["proxy-providers"] : {}
 raise "未在配置中找到 proxies 或 proxy-providers 节点定义" if proxies.empty? && providers.empty?
 """#
-        let res = try await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-e", rubyScript, path])
+        let res = try await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-EUTF-8:UTF-8", "-e", rubyScript, path])
         guard res.status == 0 else {
             let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             throw NSError(domain: "Aether", code: 422, userInfo: [
@@ -563,6 +566,7 @@ raise "未在配置中找到 proxies 或 proxy-providers 节点定义" if proxie
     /// Counts how many inline proxies in a subscription disable TLS certificate verification (`skip-cert-verify: true`).
     static func countInsecureTLSNodes(at sourcePath: String) async -> Int {
         let rubyScript = #"""
+# encoding: utf-8
 require 'yaml'
 require 'date'
 require 'time'
@@ -573,7 +577,7 @@ proxies = cfg["proxies"].is_a?(Array) ? cfg["proxies"] : []
 count = proxies.count { |p| p.is_a?(Hash) && p["skip-cert-verify"] == true }
 puts count
 """#
-        guard let res = try? await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-e", rubyScript, sourcePath]),
+        guard let res = try? await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-EUTF-8:UTF-8", "-e", rubyScript, sourcePath]),
               res.status == 0,
               let count = Int(res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) else {
             return 0

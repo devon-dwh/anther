@@ -578,4 +578,15 @@ final class AetherCoreTests: XCTestCase {
         try "proxies:\n  - name: US-1\n    type: ss\n    server: 1.1.1.1\n    port: 443\n".write(to: goodFile, atomically: true, encoding: .utf8)
         try await DualChannelConfigGenerator.validateSubscriptionYAML(at: goodFile.path)
     }
+
+    func testProcessRunnerForcesUTF8LocaleUnderFinderASCIIEnv() throws {
+        // Simulates macOS Finder/Dock launch where LANG/LC_ALL are unset or C (US-ASCII)
+        let out = try ProcessRunner.runSync(
+            executable: "/usr/bin/ruby",
+            arguments: ["-EUTF-8:UTF-8", "-e", "# encoding: utf-8\nputs '反重力·AI'"],
+            environment: ["LANG": "C", "LC_ALL": "C"]
+        )
+        XCTAssertEqual(out.status, 0)
+        XCTAssertEqual(out.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "反重力·AI")
+    }
 }
