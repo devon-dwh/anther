@@ -11,11 +11,13 @@ struct MihomoTunConfig: Codable, Sendable, Equatable {
     let enable: Bool?
     let device: String?
     let stack: String?
+    let autoRoute: Bool?
     let strictRoute: Bool?
     let dnsHijack: [String]?
 
     enum CodingKeys: String, CodingKey {
         case enable, device, stack
+        case autoRoute = "auto-route"
         case strictRoute = "strict-route"
         case dnsHijack = "dns-hijack"
     }

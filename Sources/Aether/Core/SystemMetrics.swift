@@ -23,6 +23,37 @@ enum SystemMetrics {
         _ = Darwin.malloc_zone_pressure_relief(nil, 0)
     }
 
+    /// Reads the active proxy core process RSS memory (MB) off the main thread.
+    /// Works seamlessly for both root LaunchDaemon cores (`/Library/Application Support/Aether/bin/...`)
+    /// and user-owned standalone/external cores.
+    static func coreMemoryMB(for coreKind: CoreKind) async -> Double? {
+        guard let res = try? await ProcessRunner.run(
+            executable: "/bin/ps",
+            arguments: ["-ax", "-o", "rss=,comm="]
+        ), res.status == 0 else {
+            return nil
+        }
+
+        let targetNames: [String] = (coreKind == .concord)
+            ? ["concord"]
+            : ["mihomo", "verge-mihomo"]
+
+        var bestKB: Double = 0
+        for line in res.stdout.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
+            guard parts.count == 2, let kb = Double(parts[0]) else { continue }
+            let comm = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            let base = (comm as NSString).lastPathComponent.lowercased()
+            if targetNames.contains(base) {
+                bestKB = max(bestKB, kb)
+            }
+        }
+        guard bestKB > 0 else { return nil }
+        return bestKB / 1024.0
+    }
+
     /// Detects the active default-route physical network service (Ethernet, USB-C LAN, Wi-Fi, etc.)
     /// via `/sbin/route -n get default` + `networksetup -listnetworkserviceorder`, falling back to Wi-Fi.
     static func primaryNetworkService() -> String {

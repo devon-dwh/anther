@@ -359,6 +359,7 @@ struct OverviewTabView: View {
         HStack(spacing: 6) {
             ShieldCapsule(title: "TUN", active: store.isTunEnabled)
             ShieldCapsule(title: "严格路由", active: store.isStrictRoute)
+                .help(store.activeCoreKind == .concord ? "Concord 在 macOS 下由 auto-route 统一接管系统路由" : "TUN 严格路由接管")
             ShieldCapsule(title: "嗅探", active: store.isSnifferEnabled)
             ShieldCapsule(title: "禁IPv6", active: store.isIPv6Blocked)
 
@@ -461,9 +462,20 @@ private struct MapSpeedTelemetryOverlay: View {
                 .fill(AetherTheme.hairline)
                 .frame(width: 1, height: 11)
 
-            Text(String(format: "%.0f MB", store.appMemoryMB))
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
+            HStack(spacing: 6) {
+                Text(String(format: "App %.0fM", store.appMemoryMB))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                if let coreMB = store.coreMemoryMB {
+                    Text("·")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.quaternary)
+                    Text(String(format: "%@ %.0fM", store.activeCoreKind.displayName, coreMB))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .help("实时物理内存占用：Aether 界面进程 / 当前活跃内核进程")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)

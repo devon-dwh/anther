@@ -124,6 +124,7 @@ final class ProxyStore {
 
     // MARK: - Energy & Lightweight Metrics
     var appMemoryMB: Double = 0
+    var coreMemoryMB: Double? = nil
     var isStreamingActive: Bool = false
     var isMainWindowVisible: Bool = false
     var isPopoverVisible: Bool = false
@@ -1107,7 +1108,7 @@ final class ProxyStore {
             "TUN Enabled: \(isTunEnabled) (stack: \(runtimeConfig?.tun?.stack ?? "none"), strict-route: \(isStrictRoute))",
             "Sniffer: \(isSnifferEnabled), IPv6 Blocked: \(isIPv6Blocked), Enforce TLS Verify: \(rulePolicy.enforceTLSValidation)",
             "Insecure TLS Nodes (skip-cert-verify): \(leakAudit?.insecureTLSNodeCount ?? 0)",
-            "Memory Footprint: \(String(format: "%.1f MB", appMemoryMB))",
+            "Memory Footprint: App \(String(format: "%.1f MB", appMemoryMB)), Core \(coreMemoryMB.map { String(format: "%.1f MB", $0) } ?? "N/A")",
             "AI Exit (masked): \(aiExit)",
             "AI Channel Leaf: \(aiChannelLeafName) (\(aiChannelDelay.map { "\($0)ms" } ?? "N/A"))",
             "Daily Channel Leaf: \(dailyChannelLeafName) (\(dailyChannelDelay.map { "\($0)ms" } ?? "N/A"))",
@@ -2053,7 +2054,14 @@ final class ProxyStore {
     }
 
     var isTunEnabled: Bool { runtimeConfig?.tun?.enable == true }
-    var isStrictRoute: Bool { runtimeConfig?.tun?.strictRoute == true }
+    var isStrictRoute: Bool {
+        if let strict = runtimeConfig?.tun?.strictRoute { return strict }
+        // Concord on macOS manages full-route takeover via `auto-route` and omits `strict-route` in `/configs`
+        if activeCoreKind == .concord && runtimeConfig?.tun?.enable == true {
+            return (runtimeConfig?.tun?.autoRoute == true) && rulePolicy.strictRoute
+        }
+        return false
+    }
     var isSnifferEnabled: Bool { runtimeConfig?.sniffing == true }
     var isIPv6Blocked: Bool { runtimeConfig?.ipv6 == false }
 
@@ -2259,6 +2267,15 @@ final class ProxyStore {
 
     private func refreshAppMemory() {
         self.appMemoryMB = SystemMetrics.appMemoryMB()
+        guard isConnected, hasVisibleSurface else {
+            if !isConnected { self.coreMemoryMB = nil }
+            return
+        }
+        let kind = activeCoreKind
+        Task { @MainActor [weak self] in
+            let coreMB = await SystemMetrics.coreMemoryMB(for: kind)
+            self?.coreMemoryMB = coreMB
+        }
     }
 
     // MARK: - Network Interface Path Monitor (Ethernet ↔ Wi-Fi resilience)

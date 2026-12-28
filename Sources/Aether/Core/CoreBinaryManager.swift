@@ -134,9 +134,18 @@ final class CoreBinaryManager {
         return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
 
+    /// Computes SHA-256 of a file using constant 256 KB streaming chunks (zero multi-MB heap spike).
     nonisolated static func sha256Hex(ofFileAt path: String) throws -> String {
-        let data = try Data(contentsOf: URL(fileURLWithPath: path))
-        let digest = SHA256.hash(data: data)
+        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while autoreleasepool(invoking: {
+            let chunk = try? handle.read(upToCount: 256 * 1024)
+            guard let chunk, !chunk.isEmpty else { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
+        let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
@@ -211,11 +220,13 @@ final class CoreBinaryManager {
         }
     }
 
-    /// Downloads, verifies (HTTPS whitelist + SHA-256 + architecture + smoke test), and atomically installs a core.
+    /// Downloads (streaming to disk), verifies (HTTPS whitelist + fail-closed SHA-256 + Zip-Slip + smoke test),
+    /// and atomically installs a core without spiking app heap memory.
     @discardableResult
     func downloadAndInstallCore(_ kind: CoreKind, release preloaded: CoreReleaseInfo? = nil) async -> Bool {
         guard !(updateStates[kind]?.isBusy ?? false) else { return false }
         ensureDirectories()
+        defer { SystemMetrics.reclaimIdleHeapMemory() }
 
         do {
             let release: CoreReleaseInfo
@@ -243,37 +254,38 @@ final class CoreBinaryManager {
                 }
             }
 
-            updateStates[kind] = .downloading(release.version, 0.35)
-            let archiveData = try await fetchData(from: release.downloadURL, timeout: 90)
-            guard archiveData.count > 100_000, archiveData.count < 120 * 1024 * 1024 else {
-                throw NSError(domain: "AetherCoreUpdater", code: 413, userInfo: [
-                    NSLocalizedDescriptionKey: "下载的内核文件大小异常（\(archiveData.count) 字节）"
-                ])
-            }
-
-            updateStates[kind] = .verifying(release.version)
-
-            // 2. Mandatory fail-closed SHA-256 verification (both Mihomo & Concord publish official SHA-256 digests)
+            // Fail-closed BEFORE downloading large binary if upstream SHA-256 digest is missing
             guard let expected = expectedHash?.lowercased(), expected.count == 64 else {
                 throw NSError(domain: "AetherCoreUpdater", code: 422, userInfo: [
                     NSLocalizedDescriptionKey: "未获取到官方 SHA-256 校验摘要，出于安全原因已拒绝安装"
                 ])
             }
-            let actual = SHA256.hash(data: archiveData).map { String(format: "%02x", $0) }.joined()
-            guard actual == expected else {
-                throw NSError(domain: "AetherCoreUpdater", code: 422, userInfo: [
-                    NSLocalizedDescriptionKey: "SHA-256 校验失败，已丢弃下载包"
-                ])
-            }
 
-            // 3. Extract safely inside an isolated temporary staging directory
+            // 2. Prepare isolated temporary staging directory & stream archive directly to disk (zero RAM spike)
             let stagingDir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("aether-core-stage-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: stagingDir) }
 
+            updateStates[kind] = .downloading(release.version, 0.35)
             let archiveURL = stagingDir.appendingPathComponent(release.assetName)
-            try archiveData.write(to: archiveURL, options: .atomic)
+            try await downloadToFile(from: release.downloadURL, destination: archiveURL, timeout: 90)
+
+            let fileSize = (try? FileManager.default.attributesOfItem(atPath: archiveURL.path)[.size] as? Int) ?? 0
+            guard fileSize > 100_000, fileSize < 120 * 1024 * 1024 else {
+                throw NSError(domain: "AetherCoreUpdater", code: 413, userInfo: [
+                    NSLocalizedDescriptionKey: "下载的内核文件大小异常（\(fileSize) 字节）"
+                ])
+            }
+
+            // 3. Streamed SHA-256 verification (256 KB constant buffer)
+            updateStates[kind] = .verifying(release.version)
+            let actual = try Self.sha256Hex(ofFileAt: archiveURL.path)
+            guard actual == expected else {
+                throw NSError(domain: "AetherCoreUpdater", code: 422, userInfo: [
+                    NSLocalizedDescriptionKey: "SHA-256 校验失败，已丢弃下载包"
+                ])
+            }
 
             let extractedBinaryURL = try await Self.extractBinary(
                 kind: kind,
@@ -520,6 +532,38 @@ final class CoreBinaryManager {
                 return
             }
             completionHandler(request)
+        }
+    }
+
+    private func downloadToFile(from url: URL, destination: URL, timeout: TimeInterval = 90) async throws {
+        guard Self.isAllowedDownloadURL(url) else {
+            throw NSError(domain: "AetherCoreUpdater", code: 403, userInfo: [
+                NSLocalizedDescriptionKey: "下载地址不在 GitHub 官方白名单内"
+            ])
+        }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.setValue("Aether-CoreUpdater/1.0", forHTTPHeaderField: "User-Agent")
+
+        let delegate = WhitelistedRedirectDelegate()
+
+        func perform(proxyPort: Int?) async throws {
+            let session = makeSession(proxyPort: proxyPort, timeout: timeout, delegate: delegate)
+            defer { session.finishTasksAndInvalidate() }
+            let (tempURL, resp) = try await session.download(for: req)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            try validateHTTP(resp)
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: tempURL, to: destination)
+        }
+
+        do {
+            try await perform(proxyPort: nil)
+        } catch {
+            if let port = proxyPortProvider?() {
+                try await perform(proxyPort: port)
+            } else {
+                throw error
+            }
         }
     }
 
