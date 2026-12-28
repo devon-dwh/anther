@@ -212,10 +212,29 @@ struct AetherApp: App {
                 bindAppDelegates()
             }
         } label: {
-            Image(systemName: menuBarSymbolName)
-                .symbolRenderingMode(.hierarchical)
+            if store.showMenuBarSpeed && store.isConnected && store.proxyMode != .direct {
+                HStack(spacing: 4) {
+                    Image(systemName: menuBarSymbolName)
+                        .symbolRenderingMode(.hierarchical)
+                    Text(compactMenuBarSpeed)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                }
+            } else {
+                Image(systemName: menuBarSymbolName)
+                    .symbolRenderingMode(.hierarchical)
+            }
         }
         .menuBarExtraStyle(.window)
+    }
+
+    private var compactMenuBarSpeed: String {
+        let down = store.currentDown
+        let up = store.currentUp
+        if down >= up {
+            return "↓\(ByteFormatter.speed(down))"
+        }
+        return "↑\(ByteFormatter.speed(up))"
     }
 
     private var menuBarSymbolName: String {

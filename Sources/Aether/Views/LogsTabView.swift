@@ -6,8 +6,6 @@ struct LogsTabView: View {
     @State private var levelFilter: String = "all"
     @State private var cachedLogs: [MihomoLogEntry] = []
 
-    private let levels = ["all", "info", "warning", "error"]
-
     private func recomputeFilteredLogs() {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var out: [MihomoLogEntry] = []
@@ -78,9 +76,8 @@ struct LogsTabView: View {
                     .help("清空日志")
                 }
             }
-            .padding(.leading, 8)
-            .padding(.trailing, 20)
-            .padding(.top, 20)
+            .padding(.horizontal, 24)
+            .padding(.top, 30)
             .padding(.bottom, 12)
 
             if cachedLogs.isEmpty {
@@ -102,9 +99,8 @@ struct LogsTabView: View {
                             LogEntryRow(entry: entry)
                         }
                     }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 20)
-                    .padding(.bottom, 22)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 92)
                 }
             }
         }

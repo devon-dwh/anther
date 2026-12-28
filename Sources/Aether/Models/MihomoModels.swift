@@ -84,11 +84,6 @@ struct MihomoTrafficSample: Codable, Sendable, Equatable {
     let down: Int64
 }
 
-struct MihomoMemorySample: Codable, Sendable, Equatable {
-    let inuse: Int64
-    let oslimit: Int64?
-}
-
 struct MihomoLogEntry: Codable, Sendable, Identifiable, Equatable {
     let id: UUID
     let timestamp: Date
@@ -171,6 +166,19 @@ struct MihomoRulesResponse: Codable, Sendable {
     let rules: [MihomoRuleItem]
 }
 
+struct MihomoRuleProviderEntry: Codable, Sendable, Identifiable, Equatable {
+    var id: String { name }
+    let name: String
+    let type: String?
+    let behavior: String?
+    let ruleCount: Int?
+    let updatedAt: String?
+}
+
+struct MihomoRuleProvidersResponse: Codable, Sendable {
+    let providers: [String: MihomoRuleProviderEntry]
+}
+
 // MARK: - Exit IP Purity Info
 
 struct IPPureResponse: Codable, Sendable, Equatable {
@@ -202,12 +210,5 @@ struct ExitPurityReport: Sendable, Equatable {
     var isIPConsistent: Bool {
         guard let c = claudeIP, !c.isEmpty else { return true }
         return c == ip
-    }
-
-    var purityLabel: String {
-        guard let score = fraudScore else { return "已连通" }
-        if score <= 15 { return "极纯净" }
-        if score <= 35 { return "良好" }
-        return "需注意"
     }
 }

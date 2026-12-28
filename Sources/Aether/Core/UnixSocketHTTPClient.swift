@@ -36,6 +36,7 @@ struct UnixHTTPResponse: Sendable {
 final class UnixSocketHTTPClient: Sendable {
     private static let requestQueue = DispatchQueue(label: "com.jisoo.aether.unix-socket-req", qos: .userInitiated, attributes: .concurrent)
     private static let streamQueue = DispatchQueue(label: "com.jisoo.aether.unix-socket-stream", qos: .utility, attributes: .concurrent)
+    static let maxResponseBytes = 32 * 1024 * 1024 // 32 MB response safety cap
 
     let socketPath: String
 
@@ -158,6 +159,9 @@ final class UnixSocketHTTPClient: Sendable {
                             let n = Darwin.recv(fd, &buf, buf.count, 0)
                             if n > 0 {
                                 raw.append(buf, count: n)
+                                if raw.count > Self.maxResponseBytes {
+                                    throw SocketHTTPError.invalidResponse
+                                }
                                 if expectedTotalBytes == nil,
                                    let sep = raw.range(of: Data("\r\n\r\n".utf8)),
                                    let hdrText = String(data: raw.subdata(in: 0..<sep.lowerBound), encoding: .utf8)
@@ -219,7 +223,7 @@ final class UnixSocketHTTPClient: Sendable {
 
     /// Incremental HTTP/1.1 Transfer-Encoding: chunked decoder for streaming endpoints.
     /// Correctly handles JSON lines split across arbitrary chunk or TCP packet boundaries.
-    private struct StreamingChunkDecoder {
+    struct StreamingChunkDecoder {
         private enum State {
             case readingSize
             case readingData(remaining: Int)
@@ -331,6 +335,11 @@ final class UnixSocketHTTPClient: Sendable {
                                 if let sepRange = rawHeaderBuf.range(of: Data("\r\n\r\n".utf8)) {
                                     let headerData = rawHeaderBuf.subdata(in: 0..<sepRange.lowerBound)
                                     let headerStr = String(data: headerData, encoding: .utf8) ?? ""
+                                    let firstLine = headerStr.components(separatedBy: "\r\n").first ?? ""
+                                    let statusParts = firstLine.split(separator: " ", maxSplits: 2)
+                                    if statusParts.count >= 2, let code = Int(statusParts[1]), !(200..<300).contains(code) {
+                                        throw SocketHTTPError.httpStatus(code, firstLine)
+                                    }
                                     isChunked = headerStr.lowercased().contains("transfer-encoding: chunked")
                                     bodySlice = rawHeaderBuf.subdata(in: sepRange.upperBound..<rawHeaderBuf.count)
                                     rawHeaderBuf.removeAll(keepingCapacity: false)

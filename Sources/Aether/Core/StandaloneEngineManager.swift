@@ -28,8 +28,18 @@ final class StandaloneEngineManager: @unchecked Sendable {
         self.profilesDir = appSupportDir.appendingPathComponent("profiles", isDirectory: true)
         self.runtimeDir = appSupportDir.appendingPathComponent("runtime", isDirectory: true)
         self.runDir = appSupportDir.appendingPathComponent("run", isDirectory: true)
-        try? FileManager.default.createDirectory(at: profilesDir, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: profilesDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: profilesDir.path)
+        try? FileManager.default.createDirectory(
+            at: runtimeDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runtimeDir.path)
         try? FileManager.default.createDirectory(
             at: runDir,
             withIntermediateDirectories: true,
@@ -76,7 +86,12 @@ final class StandaloneEngineManager: @unchecked Sendable {
         return process?.isRunning == true
     }
 
-    func downloadSubscription(name: String, urlString: String, existingID: UUID? = nil) async throws -> SubscriptionProfile {
+    func downloadSubscription(
+        name: String,
+        urlString: String,
+        existingID: UUID? = nil,
+        proxyPortFallback: Int? = nil
+    ) async throws -> SubscriptionProfile {
         let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmedURL),
               let scheme = url.scheme?.lowercased(),
@@ -85,7 +100,30 @@ final class StandaloneEngineManager: @unchecked Sendable {
         }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("clash.meta/v1.19", forHTTPHeaderField: "User-Agent")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            if let port = proxyPortFallback {
+                let cfg = URLSessionConfiguration.ephemeral
+                cfg.timeoutIntervalForRequest = 20
+                cfg.connectionProxyDictionary = [
+                    kCFNetworkProxiesHTTPEnable as String: true,
+                    kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                    kCFNetworkProxiesHTTPPort as String: port,
+                    kCFNetworkProxiesHTTPSEnable as String: true,
+                    kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+                    kCFNetworkProxiesHTTPSPort as String: port
+                ]
+                let proxySession = URLSession(configuration: cfg)
+                defer { proxySession.finishTasksAndInvalidate() }
+                (data, resp) = try await proxySession.data(for: req)
+            } else {
+                throw error
+            }
+        }
         var upload: Int64 = 0
         var download: Int64 = 0
         var total: Int64 = 0
@@ -113,6 +151,7 @@ final class StandaloneEngineManager: @unchecked Sendable {
         let id = existingID ?? UUID()
         let fileURL = profilesDir.appendingPathComponent("\(id.uuidString).yaml")
         try data.write(to: fileURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return SubscriptionProfile(
             id: id,
@@ -120,7 +159,6 @@ final class StandaloneEngineManager: @unchecked Sendable {
             url: trimmedURL,
             localPath: fileURL.path,
             updatedAt: Date(),
-            aiShieldEnabled: true,
             uploadBytes: upload,
             downloadBytes: download,
             totalBytes: total,
@@ -198,7 +236,6 @@ puts JSON.generate({
             url: (obj["url"] as? String) ?? "",
             localPath: dest.path,
             updatedAt: updatedTs > 0 ? Date(timeIntervalSince1970: updatedTs) : Date(),
-            aiShieldEnabled: true,
             uploadBytes: (obj["upload"] as? NSNumber)?.int64Value ?? 0,
             downloadBytes: (obj["download"] as? NSNumber)?.int64Value ?? 0,
             totalBytes: (obj["total"] as? NSNumber)?.int64Value ?? 0,
@@ -237,8 +274,7 @@ puts JSON.generate({
             name: "已导入 · 本机配置",
             url: "",
             localPath: dest.path,
-            updatedAt: Date(),
-            aiShieldEnabled: true
+            updatedAt: Date()
         )
     }
 
@@ -258,23 +294,19 @@ puts JSON.generate({
 
         let port = (1024...65535).contains(policy.mixedPort) ? policy.mixedPort : Self.defaultMixedPort
 
-        // Generate dual-channel config (with TUN disabled for unprivileged standalone mode)
-        let generatedYAML: String
-        if let dual = try? await DualChannelConfigGenerator.generateConfigYAML(
+        // Fail-closed: always generate hardened dual-channel config (never silently fall back to raw unvalidated subscription YAML)
+        let dual = try await DualChannelConfigGenerator.generateConfigYAML(
             fromSourceProfilePath: profilePath,
             socketPath: Self.socketPath,
             customRules: customRules,
             policy: policy,
             enableTun: false
-        ) {
-            generatedYAML = prepareStandaloneYAML(dual, mixedPort: port)
-        } else {
-            let rawYAML = try String(contentsOfFile: profilePath, encoding: .utf8)
-            generatedYAML = prepareStandaloneYAML(rawYAML, mixedPort: port)
-        }
+        )
+        let generatedYAML = prepareStandaloneYAML(dual, mixedPort: port)
 
         let runtimeConfigURL = runtimeDir.appendingPathComponent("config.yaml")
         try generatedYAML.write(to: runtimeConfigURL, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: runtimeConfigURL.path)
 
         syncAssetsIfNeeded()
         try? FileManager.default.createDirectory(
@@ -330,6 +362,49 @@ puts JSON.generate({
             UserDefaults.standard.removeObject(forKey: Self.appliedProxyPortKey)
             UserDefaults.standard.removeObject(forKey: Self.appliedProxyServiceKey)
         }
+    }
+
+    /// Toggles macOS system proxy cleanly on the exact tracked network service (avoiding stale proxies on old interfaces).
+    func setSystemProxyEnabled(_ enabled: Bool, port overridePort: Int? = nil) async {
+        let (currentPort, oldService): (Int, String?) = lock.withLock {
+            let p = overridePort ?? activeMixedPort
+            activeMixedPort = p
+            return (p, activeNetworkService)
+        }
+
+        if !enabled {
+            if let oldService {
+                await SystemMetrics.setSystemProxyAsync(enabled: false, port: currentPort, service: oldService)
+            }
+            let currentPrimary = SystemMetrics.primaryNetworkService()
+            if currentPrimary != oldService {
+                await SystemMetrics.setSystemProxyAsync(enabled: false, port: currentPort, service: currentPrimary)
+            }
+            UserDefaults.standard.removeObject(forKey: Self.appliedProxyPortKey)
+            UserDefaults.standard.removeObject(forKey: Self.appliedProxyServiceKey)
+        } else {
+            let newService = SystemMetrics.primaryNetworkService()
+            if let oldService, oldService != newService {
+                await SystemMetrics.setSystemProxyAsync(enabled: false, port: currentPort, service: oldService)
+            }
+            lock.withLock { activeNetworkService = newService }
+            UserDefaults.standard.set(currentPort, forKey: Self.appliedProxyPortKey)
+            UserDefaults.standard.set(newService, forKey: Self.appliedProxyServiceKey)
+            await SystemMetrics.setSystemProxyAsync(enabled: true, port: currentPort, service: newService)
+        }
+    }
+
+    /// Called on macOS network interface transitions (e.g., Ethernet ↔ Wi-Fi): cleanly migrates system proxy.
+    func migrateSystemProxyIfNetworkChanged(proxyEnabled: Bool) async {
+        guard isRunning, proxyEnabled else { return }
+        let (port, oldService): (Int, String?) = lock.withLock { (activeMixedPort, activeNetworkService) }
+        let newService = SystemMetrics.primaryNetworkService()
+        guard let oldService, oldService != newService else { return }
+        await SystemMetrics.setSystemProxyAsync(enabled: false, port: port, service: oldService)
+        lock.withLock { activeNetworkService = newService }
+        UserDefaults.standard.set(port, forKey: Self.appliedProxyPortKey)
+        UserDefaults.standard.set(newService, forKey: Self.appliedProxyServiceKey)
+        await SystemMetrics.setSystemProxyAsync(enabled: true, port: port, service: newService)
     }
 
     private func prepareStandaloneYAML(_ yaml: String, mixedPort: Int) -> String {

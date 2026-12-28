@@ -194,50 +194,6 @@ struct SmoothSpeedText: View {
     }
 }
 
-struct SmoothSizeText: View {
-    let bytes: Int64
-    var fontSize: CGFloat = 10.5
-    var weight: Font.Weight = .regular
-    var color: Color = Color(nsColor: .tertiaryLabelColor)
-
-    var body: some View {
-        let parts = ByteFormatter.sizeParts(bytes)
-        GPURollingMetricView(
-            valueText: parts.value,
-            unitText: parts.unit,
-            numericValue: Double(bytes),
-            fontSize: fontSize,
-            weight: nsFontWeight(weight),
-            color: NSColor(color),
-            spacing: 3
-        )
-        .frame(height: ceil(fontSize * 1.36))
-    }
-}
-
-struct SmoothCountText: View {
-    let count: Int
-    let unit: String
-    var fontSize: CGFloat = 11
-    var weight: Font.Weight = .regular
-    var color: Color = Color(nsColor: .secondaryLabelColor)
-    var alignment: HorizontalAlignment = .leading
-
-    var body: some View {
-        GPURollingMetricView(
-            valueText: "\(count)",
-            unitText: unit,
-            numericValue: Double(count),
-            fontSize: fontSize,
-            weight: nsFontWeight(weight),
-            color: NSColor(color),
-            spacing: 4,
-            alignRight: alignment == .trailing
-        )
-        .frame(height: ceil(fontSize * 1.36))
-    }
-}
-
 private func nsFontWeight(_ weight: Font.Weight) -> NSFont.Weight {
     switch weight {
     case .ultraLight: return .ultraLight
@@ -392,13 +348,15 @@ private struct GPURollingMetricView: NSViewRepresentable {
             let originY: CGFloat = floor((bounds.height - lineHeight) * 0.5)
 
             let valFrame = CGRect(x: originX, y: originY, width: valSize.width, height: lineHeight)
+            let outWidth = max(valSize.width, outgoingValueLayer.bounds.width)
+            let outFrame = CGRect(x: originX, y: originY, width: outWidth, height: lineHeight)
             let unitFrame = CGRect(x: originX + valSize.width + gap, y: originY, width: unitSize.width, height: lineHeight)
 
             let oldUnitX = unitLayer.position.x
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             valueLayer.frame = valFrame
-            outgoingValueLayer.frame = valFrame
+            outgoingValueLayer.frame = outFrame
             unitLayer.frame = unitFrame
             CATransaction.commit()
 
@@ -458,7 +416,8 @@ private struct GPURollingMetricView: NSViewRepresentable {
             guard valueChanged || unitChanged || styleChanged || layoutChanged else { return }
 
             let rising = numericValue >= previousNumeric
-            let offset: CGFloat = rising ? 6.0 : -6.0
+            let fullLineOffset = ceil(currentFontSize * 0.92)
+            let offset: CGFloat = rising ? fullLineOffset : -fullLineOffset
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -484,23 +443,23 @@ private struct GPURollingMetricView: NSViewRepresentable {
                 outMove.fromValue = baseY
                 outMove.toValue = baseY - offset
                 let outFade = CABasicAnimation(keyPath: "opacity")
-                outFade.fromValue = 0.85
+                outFade.fromValue = 0.72
                 outFade.toValue = 0.0
                 let outGroup = CAAnimationGroup()
                 outGroup.animations = [outMove, outFade]
-                outGroup.duration = 0.24
+                outGroup.duration = 0.14
                 outGroup.timingFunction = timing
                 outgoingValueLayer.add(outGroup, forKey: "aether.rollOut")
 
                 let inMove = CABasicAnimation(keyPath: "position.y")
-                inMove.fromValue = baseY + offset
+                inMove.fromValue = baseY + offset * 0.78
                 inMove.toValue = baseY
                 let inFade = CABasicAnimation(keyPath: "opacity")
                 inFade.fromValue = 0.0
                 inFade.toValue = 1.0
                 let inGroup = CAAnimationGroup()
                 inGroup.animations = [inMove, inFade]
-                inGroup.duration = 0.26
+                inGroup.duration = 0.20
                 inGroup.timingFunction = timing
                 valueLayer.add(inGroup, forKey: "aether.rollIn")
             }

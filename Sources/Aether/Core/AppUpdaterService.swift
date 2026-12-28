@@ -67,6 +67,7 @@ final class AppUpdaterService {
 
     @ObservationIgnored var onStatusToast: ((String, Bool) -> Void)?
     @ObservationIgnored var onBeforeRelaunchTerminate: (() -> Void)?
+    @ObservationIgnored var proxyPortProvider: (@MainActor () -> Int?)?
 
     @ObservationIgnored private let autoCheckKey = "com.jisoo.aether.autoCheckUpdates"
     @ObservationIgnored private let lastCheckKey = "com.jisoo.aether.lastUpdateCheckTimestamp"
@@ -180,9 +181,10 @@ final class AppUpdaterService {
 
         let currentVer = currentVersion
         let skippedVer = UserDefaults.standard.string(forKey: skippedVersionKey)
+        let fallbackProxyPort = proxyPortProvider?()
 
         Task.detached(priority: .utility) {
-            let result = await Self.fetchLatestRelease()
+            let result = await Self.fetchLatestRelease(proxyPortFallback: fallbackProxyPort)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: self.lastCheckKey)
@@ -236,7 +238,7 @@ final class AppUpdaterService {
     }
 
     /// 后台下载、SHA-256 校验、代码签名校验并暂存新版本，就绪后等待用户点击「重启更新」。
-    func downloadAndStage(_ release: AppReleaseInfo, silent: Bool = false) {
+    func downloadAndStage(_ release: AppReleaseInfo, silent: Bool = false, usingProxyPort: Int? = nil) {
         if let staged = stagedUpdate,
            staged.release.version == release.version,
            FileManager.default.fileExists(atPath: staged.newAppURL.path) {
@@ -293,6 +295,11 @@ final class AppUpdaterService {
 
                     if let error {
                         try? FileManager.default.removeItem(at: stageBase)
+                        // In non-TUN standalone mode, retry once via local proxy port if direct GitHub download failed
+                        if usingProxyPort == nil, let fallbackPort = self.proxyPortProvider?() {
+                            self.downloadAndStage(release, silent: silent, usingProxyPort: fallbackPort)
+                            return
+                        }
                         let msg = "下载更新失败：\(error.localizedDescription)"
                         self.status = silent ? .available(release) : .failed(msg)
                         if !silent { self.onStatusToast?(msg, true) }
@@ -312,7 +319,8 @@ final class AppUpdaterService {
         )
 
         self.downloadDelegate = delegate
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let cfg = Self.makeEphemeralConfiguration(timeout: 30, proxyPort: usingProxyPort)
+        let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
         self.activeDownloadSession = session
         var req = URLRequest(url: release.zipDownloadURL)
         req.setValue("Aether/\(currentVersion)", forHTTPHeaderField: "User-Agent")
@@ -326,6 +334,7 @@ final class AppUpdaterService {
 
         let targetAppPath = Bundle.main.bundlePath
         let expectedBID = expectedBundleID
+        let fallbackProxyPort = proxyPortProvider?()
 
         Task.detached(priority: .utility) {
             do {
@@ -333,7 +342,7 @@ final class AppUpdaterService {
                       Self.isTrustedGitHubReleaseURL(shaURL) else {
                     throw UpdaterError.missingChecksum
                 }
-                let expectedHash = try await Self.fetchExpectedSHA256(from: shaURL)
+                let expectedHash = try await Self.fetchExpectedSHA256(from: shaURL, proxyPortFallback: fallbackProxyPort)
                 let actualHash = try Self.computeFileSHA256(at: localZipURL)
                 guard expectedHash.lowercased() == actualHash.lowercased() else {
                     throw UpdaterError.checksumMismatch
@@ -570,14 +579,36 @@ final class AppUpdaterService {
         case failure(String)
     }
 
-    nonisolated private static func fetchLatestRelease() async -> LatestFetchResult {
+    nonisolated private static func fetchLatestRelease(proxyPortFallback: Int? = nil) async -> LatestFetchResult {
         var req = URLRequest(url: latestReleaseAPI)
         req.timeoutInterval = 12
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Aether-Updater", forHTTPHeaderField: "User-Agent")
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: req)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: req)
+            } catch {
+                if let port = proxyPortFallback {
+                    let cfg = URLSessionConfiguration.ephemeral
+                    cfg.timeoutIntervalForRequest = 12
+                    cfg.connectionProxyDictionary = [
+                        kCFNetworkProxiesHTTPEnable as String: true,
+                        kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                        kCFNetworkProxiesHTTPPort as String: port,
+                        kCFNetworkProxiesHTTPSEnable as String: true,
+                        kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+                        kCFNetworkProxiesHTTPSPort as String: port
+                    ]
+                    let proxySession = URLSession(configuration: cfg)
+                    defer { proxySession.finishTasksAndInvalidate() }
+                    (data, response) = try await proxySession.data(for: req)
+                } else {
+                    throw error
+                }
+            }
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 return .failure("检查更新失败 (HTTP \(http.statusCode))")
             }
@@ -625,15 +656,40 @@ final class AppUpdaterService {
         }
     }
 
-    nonisolated private static func fetchExpectedSHA256(from url: URL) async throws -> String {
-        let redirectGuard = TrustedRedirectDelegate()
-        let session = URLSession(configuration: .ephemeral, delegate: redirectGuard, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+    nonisolated private static func makeEphemeralConfiguration(timeout: TimeInterval, proxyPort: Int?) -> URLSessionConfiguration {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        if let port = proxyPort {
+            cfg.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: true,
+                kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPPort as String: port,
+                kCFNetworkProxiesHTTPSEnable as String: true,
+                kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPSPort as String: port
+            ]
+        }
+        return cfg
+    }
 
+    nonisolated private static func fetchExpectedSHA256(from url: URL, proxyPortFallback: Int? = nil) async throws -> String {
+        let redirectGuard = TrustedRedirectDelegate()
         var req = URLRequest(url: url)
         req.timeoutInterval = 10
         req.setValue("Aether-Updater", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await session.data(for: req)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            let directSession = URLSession(configuration: makeEphemeralConfiguration(timeout: 10, proxyPort: nil), delegate: redirectGuard, delegateQueue: nil)
+            defer { directSession.finishTasksAndInvalidate() }
+            (data, response) = try await directSession.data(for: req)
+        } catch {
+            guard let port = proxyPortFallback else { throw error }
+            let proxySession = URLSession(configuration: makeEphemeralConfiguration(timeout: 12, proxyPort: port), delegate: redirectGuard, delegateQueue: nil)
+            defer { proxySession.finishTasksAndInvalidate() }
+            (data, response) = try await proxySession.data(for: req)
+        }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw UpdaterError.checksumMismatch
         }

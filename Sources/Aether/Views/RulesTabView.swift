@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 private enum RulesSubTab: String, CaseIterable, Identifiable {
     case custom = "自定义规则"
@@ -39,9 +41,8 @@ struct RulesTabView: View {
         ZStack(alignment: .bottom) {
             VStack(spacing: 0) {
                 headerBar
-                    .padding(.top, 20)
-                    .padding(.leading, 8)
-                    .padding(.trailing, 20)
+                    .padding(.top, 30)
+                    .padding(.horizontal, 24)
                     .padding(.bottom, 14)
 
                 ScrollView(.vertical, showsIndicators: false) {
@@ -55,15 +56,14 @@ struct RulesTabView: View {
                             inspectAndTestSection
                         }
                     }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 20)
-                    .padding(.bottom, store.hasPendingRuleChanges ? 76 : 22)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, store.hasPendingRuleChanges ? 150 : 92)
                 }
             }
 
             if store.hasPendingRuleChanges {
                 pendingApplyGlassBar
-                    .padding(.bottom, 16)
+                    .padding(.bottom, 86)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -228,17 +228,43 @@ struct RulesTabView: View {
                         Text("已配置的规则")
                             .font(.system(size: 14, weight: .semibold))
                         Spacer()
-                        Button {
-                            store.restoreDefaultCustomRules()
-                        } label: {
-                            Text("补充默认规则")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3.5)
-                                .background(Capsule().fill(AetherTheme.cardFill))
+                        HStack(spacing: 6) {
+                            Button {
+                                importRulesFromJSON()
+                            } label: {
+                                Label("导入", systemImage: "square.and.arrow.down")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(Capsule().fill(AetherTheme.cardFill))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                exportRulesToJSON()
+                            } label: {
+                                Label("导出", systemImage: "square.and.arrow.up")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(Capsule().fill(AetherTheme.cardFill))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                store.restoreDefaultCustomRules()
+                            } label: {
+                                Text("补充默认规则")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3.5)
+                                    .background(Capsule().fill(AetherTheme.cardFill))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
 
                     if store.customRules.isEmpty {
@@ -388,6 +414,34 @@ struct RulesTabView: View {
         Task { await store.addCustomRule(matchType: matchType, value: v, target: target, applyImmediately: false) }
     }
 
+    private func exportRulesToJSON() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "aether-rules-backup.json"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try store.exportRulesBackupData()
+            try data.write(to: url, options: .atomic)
+            store.showToast("已导出规则与策略到 \(url.lastPathComponent)")
+        } catch {
+            store.showToast("导出失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func importRulesFromJSON() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            try store.importRulesBackupData(data)
+        } catch {
+            store.showToast("导入失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
     // MARK: - SubTab 2: Visual Anti-Leak & Proxy Policy Switches
 
     private var policySettingsSection: some View {
@@ -407,8 +461,8 @@ struct RulesTabView: View {
                     )
                     Divider().opacity(0.35)
                     policyToggleRow(
-                        title: "阻断浏览器内置 DoH 旁路",
-                        subtitle: "拦截 Chrome / NextDNS 等加密 DNS 绕行，确保全部解析走分流规则",
+                        title: "阻断浏览器 / 系统 DoH & DoT 旁路",
+                        subtitle: "拦截 Chrome / Firefox / Apple Private Relay 及 853 端口加密 DNS 绕行，防止分流失效",
                         binding: Binding(
                             get: { store.rulePolicy.blockDoH },
                             set: { v in store.updateRulePolicy { $0.blockDoH = v } }
@@ -441,6 +495,84 @@ struct RulesTabView: View {
                             set: { v in store.updateRulePolicy { $0.strictRoute = v } }
                         )
                     )
+                    Divider().opacity(0.35)
+                    policyToggleRow(
+                        title: "强制校验代理节点 TLS 证书",
+                        subtitle: "关闭节点 skip-cert-verify 以防中间人劫持（若使用自签证书节点请保持关闭）",
+                        binding: Binding(
+                            get: { store.rulePolicy.enforceTLSValidation },
+                            set: { v in store.updateRulePolicy { $0.enforceTLSValidation = v } }
+                        )
+                    )
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            AetherCard(padding: 16, cornerRadius: 18) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("双通道节点匹配与策略（适配任意订阅）")
+                        .font(.system(size: 14, weight: .semibold))
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("AI 通道自动选路策略")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("故障转移仅在断联时切换节点；手动锁定适合固定单条住宅 IP")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 12)
+                        Picker("", selection: Binding(
+                            get: { store.rulePolicy.aiStrategy },
+                            set: { v in store.updateRulePolicy { $0.aiStrategy = v } }
+                        )) {
+                            ForEach(AIChannelStrategy.allCases) { s in
+                                Text(s.label).tag(s)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 168)
+                    }
+
+                    Divider().opacity(0.35)
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("AI 通道节点关键词 / 正则")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("留空自动匹配美国家宽 / US 节点，可填如：家宽|住宅|US")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 12)
+                        TextField("自动识别", text: Binding(
+                            get: { store.rulePolicy.aiNodeFilterPattern },
+                            set: { v in store.updateRulePolicy { $0.aiNodeFilterPattern = v } }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(width: 190)
+                    }
+
+                    Divider().opacity(0.35)
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("日常海外节点关键词 / 正则")
+                                .font(.system(size: 13, weight: .medium))
+                            Text("留空自动使用非 AI 节点，可填如：香港|日本|新加坡|直连")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 12)
+                        TextField("自动识别", text: Binding(
+                            get: { store.rulePolicy.dailyNodeFilterPattern },
+                            set: { v in store.updateRulePolicy { $0.dailyNodeFilterPattern = v } }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(width: 190)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

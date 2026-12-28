@@ -38,6 +38,10 @@ final class MihomoClient: Sendable {
         self.session = URLSession(configuration: cfg)
     }
 
+    deinit {
+        session.invalidateAndCancel()
+    }
+
     /// Returns all candidate Unix socket paths in priority order (prefers Aether's own TUN daemon first),
     /// filtering out stale socket files that are not actually listening.
     static func discoverActiveEndpoints() -> [ControllerEndpoint] {
@@ -57,10 +61,6 @@ final class MihomoClient: Sendable {
             }
         }
         return reachable
-    }
-
-    static func discoverActiveEndpoint() -> ControllerEndpoint? {
-        discoverActiveEndpoints().first
     }
 
     private func send(method: String, path: String, body: Data? = nil, timeoutSec: Int = 8) async throws -> Data {
@@ -170,6 +170,17 @@ final class MihomoClient: Sendable {
     func fetchRules() async throws -> [MihomoRuleItem] {
         let data = try await send(method: "GET", path: "/rules")
         return try JSONDecoder().decode(MihomoRulesResponse.self, from: data).rules
+    }
+
+    func fetchRuleProviders() async throws -> [MihomoRuleProviderEntry] {
+        let data = try await send(method: "GET", path: "/providers/rules")
+        let resp = try JSONDecoder().decode(MihomoRuleProvidersResponse.self, from: data)
+        return resp.providers.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func updateRuleProvider(name: String) async throws {
+        let encoded = name.percentEncodedComponent
+        _ = try await send(method: "PUT", path: "/providers/rules/\(encoded)", timeoutSec: 15)
     }
 
     func closeAllConnections() async throws {

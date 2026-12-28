@@ -29,20 +29,6 @@ enum EngineMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case standalone = "standalone"
 
     var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .attach: return "接管内核"
-        case .standalone: return "独立内核"
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .attach: return "零断网接入正在运行的 Mihomo / Clash 服务"
-        case .standalone: return "由 Aether 直接托管轻量 Mihomo 引擎与订阅"
-        }
-    }
 }
 
 enum SidebarTab: String, CaseIterable, Identifiable, Sendable {
@@ -157,9 +143,40 @@ struct CustomRuleItem: Codable, Identifiable, Equatable, Sendable {
 
     var mihomoRuleString: String {
         if matchType == .ipCIDR {
-            return "\(matchType.rawValue),\(value),\(target.mihomoTarget),no-resolve"
+            let ruleType = value.contains(":") ? "IP-CIDR6" : "IP-CIDR"
+            return "\(ruleType),\(value),\(target.mihomoTarget),no-resolve"
         }
         return "\(matchType.rawValue),\(value),\(target.mihomoTarget)"
+    }
+}
+
+enum AIChannelStrategy: String, CaseIterable, Identifiable, Codable, Sendable {
+    case fallback = "fallback"
+    case manual = "select"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .fallback: return "故障转移（防跳 IP）"
+        case .manual: return "手动锁定节点"
+        }
+    }
+}
+
+enum SubscriptionAutoUpdateInterval: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case off = 0
+    case every12Hours = 12
+    case every24Hours = 24
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .off: return "关闭"
+        case .every12Hours: return "每 12 小时"
+        case .every24Hours: return "每 24 小时"
+        }
     }
 }
 
@@ -170,8 +187,107 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
     var blockIPv6: Bool = true
     var snifferEnabled: Bool = true
     var strictRoute: Bool = true
+    var enforceTLSValidation: Bool = false
     var allowLan: Bool = false
     var mixedPort: Int = 7890
+    var aiNodeFilterPattern: String = ""
+    var dailyNodeFilterPattern: String = ""
+    var aiStrategy: AIChannelStrategy = .fallback
+
+    init(
+        blockQUIC: Bool = true,
+        blockDoH: Bool = true,
+        blockIPv6: Bool = true,
+        snifferEnabled: Bool = true,
+        strictRoute: Bool = true,
+        enforceTLSValidation: Bool = false,
+        allowLan: Bool = false,
+        mixedPort: Int = 7890,
+        aiNodeFilterPattern: String = "",
+        dailyNodeFilterPattern: String = "",
+        aiStrategy: AIChannelStrategy = .fallback
+    ) {
+        self.blockQUIC = blockQUIC
+        self.blockDoH = blockDoH
+        self.blockIPv6 = blockIPv6
+        self.snifferEnabled = snifferEnabled
+        self.strictRoute = strictRoute
+        self.enforceTLSValidation = enforceTLSValidation
+        self.allowLan = allowLan
+        self.mixedPort = mixedPort
+        self.aiNodeFilterPattern = aiNodeFilterPattern
+        self.dailyNodeFilterPattern = dailyNodeFilterPattern
+        self.aiStrategy = aiStrategy
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.blockQUIC = (try? c.decode(Bool.self, forKey: .blockQUIC)) ?? true
+        self.blockDoH = (try? c.decode(Bool.self, forKey: .blockDoH)) ?? true
+        self.blockIPv6 = (try? c.decode(Bool.self, forKey: .blockIPv6)) ?? true
+        self.snifferEnabled = (try? c.decode(Bool.self, forKey: .snifferEnabled)) ?? true
+        self.strictRoute = (try? c.decode(Bool.self, forKey: .strictRoute)) ?? true
+        self.enforceTLSValidation = (try? c.decode(Bool.self, forKey: .enforceTLSValidation)) ?? false
+        self.allowLan = (try? c.decode(Bool.self, forKey: .allowLan)) ?? false
+        self.mixedPort = (try? c.decode(Int.self, forKey: .mixedPort)) ?? 7890
+        self.aiNodeFilterPattern = (try? c.decode(String.self, forKey: .aiNodeFilterPattern)) ?? ""
+        self.dailyNodeFilterPattern = (try? c.decode(String.self, forKey: .dailyNodeFilterPattern)) ?? ""
+        self.aiStrategy = (try? c.decode(AIChannelStrategy.self, forKey: .aiStrategy)) ?? .fallback
+    }
+}
+
+struct RulesBackupBundle: Codable, Sendable {
+    let version: Int
+    let exportedAt: Date
+    let customRules: [CustomRuleItem]
+    let rulePolicy: RulePolicySettings
+}
+
+struct ExitHistoryRecord: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let ip: String
+    let countryCode: String
+    let city: String
+    let organization: String
+    let fraudScore: Int?
+    let claudeConsistent: Bool
+    let nodeName: String
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        ip: String,
+        countryCode: String,
+        city: String,
+        organization: String,
+        fraudScore: Int?,
+        claudeConsistent: Bool,
+        nodeName: String
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.ip = ip
+        self.countryCode = countryCode
+        self.city = city
+        self.organization = organization
+        self.fraudScore = fraudScore
+        self.claudeConsistent = claudeConsistent
+        self.nodeName = nodeName
+    }
+}
+
+struct LeakAuditSummary: Equatable, Sendable {
+    let checkedAt: Date
+    let ipv6Leaked: Bool
+    let ipv6Address: String?
+    let ipConsistent: Bool
+    let fraudScore: Int?
+    let tunActive: Bool
+    let strictRoute: Bool
+    let snifferActive: Bool
+    let dualChannelIsolated: Bool?
+    let insecureTLSNodeCount: Int
 }
 
 struct RuleSimulationResult: Equatable, Sendable {
@@ -201,7 +317,6 @@ struct SubscriptionProfile: Codable, Identifiable, Equatable, Sendable {
     var url: String
     var localPath: String
     var updatedAt: Date?
-    var aiShieldEnabled: Bool = true
     var uploadBytes: Int64 = 0
     var downloadBytes: Int64 = 0
     var totalBytes: Int64 = 0

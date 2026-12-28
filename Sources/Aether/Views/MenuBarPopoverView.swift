@@ -19,7 +19,7 @@ struct MenuBarPopoverView: View {
 
             dualChannelSummaryCard
 
-            speedSparklineCard
+            PopoverSpeedSparklineCard()
 
             quickNodesSection
 
@@ -231,45 +231,6 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    // MARK: - Speed Sparkline
-
-    private var speedSparklineCard: some View {
-        AetherCard(padding: 11, cornerRadius: 13) {
-            VStack(spacing: 8) {
-                HStack {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(AetherTheme.emerald)
-                        SmoothSpeedText(
-                            bytesPerSec: store.currentDown,
-                            fontSize: 13,
-                            weight: .semibold,
-                            color: .primary
-                        )
-                    }
-                    Spacer()
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(AetherTheme.sky)
-                        SmoothSpeedText(
-                            bytesPerSec: store.currentUp,
-                            fontSize: 13,
-                            weight: .semibold,
-                            color: .primary
-                        )
-                    }
-                }
-                TrafficSparklineCanvas(
-                    points: store.speedHistory,
-                    isActive: store.isConnected && store.isPopoverVisible,
-                    height: 36
-                )
-            }
-        }
-    }
-
     // MARK: - Quick Nodes Picker
 
     private var quickNodesSection: some View {
@@ -321,6 +282,47 @@ struct MenuBarPopoverView: View {
     }
 }
 
+private struct PopoverSpeedSparklineCard: View {
+    @Environment(ProxyStore.self) private var store
+
+    var body: some View {
+        AetherCard(padding: 11, cornerRadius: 13) {
+            VStack(spacing: 8) {
+                HStack {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AetherTheme.emerald)
+                        SmoothSpeedText(
+                            bytesPerSec: store.currentDown,
+                            fontSize: 13,
+                            weight: .semibold,
+                            color: .primary
+                        )
+                    }
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AetherTheme.sky)
+                        SmoothSpeedText(
+                            bytesPerSec: store.currentUp,
+                            fontSize: 13,
+                            weight: .semibold,
+                            color: .primary
+                        )
+                    }
+                }
+                TrafficSparklineCanvas(
+                    points: store.speedHistory,
+                    isActive: store.isConnected && store.isPopoverVisible,
+                    height: 36
+                )
+            }
+        }
+    }
+}
+
 private struct PopoverGroupRow: View {
     @Environment(ProxyStore.self) private var store
     let group: MihomoProxyNode
@@ -364,15 +366,28 @@ private struct PopoverGroupRow: View {
                 }
 
                 if isExpanded, let members = group.all {
+                    let recommendation = NodeRecommender.recommend(
+                        for: group,
+                        allProxies: store.allProxies,
+                        aiStrategy: store.rulePolicy.aiStrategy
+                    )
+                    let isSelector = group.type.lowercased() == "selector"
+                    let owningParent = store.owningSelectorGroup(for: group)
+                    let effectiveNow: String? = {
+                        if isSelector { return group.now }
+                        if let pNow = owningParent?.now, pNow != group.name {
+                            return members.contains(pNow) ? pNow : nil
+                        }
+                        return group.now
+                    }()
                     VStack(spacing: 4) {
                         ForEach(members, id: \.self) { member in
-                            let isSelected = group.now == member
+                            let isSelected = effectiveNow == member
                             let nodeInfo = store.allProxies[member]
-                            let isSelector = group.type.lowercased() == "selector"
+                            let isRecommended = recommendation?.nodeName == member
 
                             Button {
-                                guard isSelector else { return }
-                                Task { await store.selectNode(group: group.name, node: member) }
+                                Task { await store.selectNode(in: group, node: member) }
                             } label: {
                                 HStack(spacing: 6) {
                                     Circle()
@@ -382,7 +397,16 @@ private struct PopoverGroupRow: View {
                                         .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
                                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                                         .lineLimit(1)
-                                    Spacer()
+                                    if isRecommended {
+                                        Text("推荐")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(AetherTheme.amber)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(AetherTheme.amber.opacity(0.14)))
+                                            .fixedSize()
+                                    }
+                                    Spacer(minLength: 4)
                                     DelayBadge(
                                         delay: nodeInfo?.latestDelay,
                                         isTesting: store.testingNodes.contains(member)
@@ -397,6 +421,9 @@ private struct PopoverGroupRow: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .help(isRecommended
+                                  ? "系统推荐：\(recommendation?.reason ?? "")"
+                                  : (isSelector ? "单击切换为此节点" : "自动策略组（由内核自动选择）"))
                         }
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))

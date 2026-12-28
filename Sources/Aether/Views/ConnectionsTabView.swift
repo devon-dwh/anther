@@ -1,96 +1,426 @@
 import SwiftUI
 import AppKit
 
+private enum ConnectionChannelFilter: String, CaseIterable, Identifiable {
+    case all = "全部"
+    case ai = "反重力·AI"
+    case daily = "日常海外"
+    case direct = "直连"
+
+    var id: String { rawValue }
+}
+
+private enum ConnectionSortMode: String, CaseIterable, Identifiable {
+    case speed = "实时速率"
+    case traffic = "总流量"
+    case newest = "最新"
+
+    var id: String { rawValue }
+}
+
+private struct ProcessConnectionGroup: Identifiable {
+    let id: String
+    let processName: String
+    let connections: [MihomoConnection]
+    let totalDown: Int64
+    let totalUp: Int64
+    let speedDown: Int64
+    let speedUp: Int64
+    let channels: [String]
+}
+
 struct ConnectionsTabView: View {
     @Environment(ProxyStore.self) private var store
     @State private var filterText = ""
+    @State private var channelFilter: ConnectionChannelFilter = .all
+    @State private var sortMode: ConnectionSortMode = .traffic
+    @State private var groupByProcess = false
+
+    private static let aiChainTokens: Set<String> = [
+        DualChannelConfigGenerator.aiChannelGroup,
+        DualChannelConfigGenerator.aiAutoGroup,
+        "🔒反重力·AI家宽",
+        "🇺🇸美国家宽-206"
+    ]
+
+    private static let dailyChainTokens: Set<String> = [
+        DualChannelConfigGenerator.dailyChannelGroup,
+        DualChannelConfigGenerator.dailyFastGroup,
+        "⚡日常海外"
+    ]
+
+    private func channelMatches(_ conn: MihomoConnection) -> Bool {
+        switch channelFilter {
+        case .all:
+            return true
+        case .direct:
+            return conn.chains.first == "DIRECT"
+        case .ai:
+            return conn.chains.contains { Self.aiChainTokens.contains($0) }
+        case .daily:
+            return conn.chains.first != "DIRECT"
+                && !conn.chains.contains { Self.aiChainTokens.contains($0) }
+                && (conn.chains.contains { Self.dailyChainTokens.contains($0) } || conn.chains.count > 0)
+        }
+    }
 
     private var filtered: [MihomoConnection] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.connections }
-        return store.connections.filter { c in
-            c.metadata.displayHost.lowercased().contains(q)
+        let base = store.connections.filter { c in
+            guard channelMatches(c) else { return false }
+            guard !q.isEmpty else { return true }
+            return c.metadata.displayHost.lowercased().contains(q)
                 || (c.metadata.process?.lowercased().contains(q) ?? false)
                 || c.displayRule.lowercased().contains(q)
                 || c.displayChain.lowercased().contains(q)
+        }
+
+        switch sortMode {
+        case .traffic:
+            return base.sorted { ($0.download + $0.upload) > ($1.download + $1.upload) }
+        case .speed:
+            return base.sorted { a, b in
+                let sa = store.connectionSpeeds[a.id] ?? (0, 0)
+                let sb = store.connectionSpeeds[b.id] ?? (0, 0)
+                let ta = sa.down + sa.up
+                let tb = sb.down + sb.up
+                if ta != tb { return ta > tb }
+                return (a.download + a.upload) > (b.download + b.upload)
+            }
+        case .newest:
+            return base.sorted { $0.start > $1.start }
+        }
+    }
+
+    private var groupedByProcess: [ProcessConnectionGroup] {
+        var buckets: [String: [MihomoConnection]] = [:]
+        for conn in filtered {
+            let name = (conn.metadata.process?.isEmpty == false) ? conn.metadata.process! : "系统 / 未知进程"
+            buckets[name, default: []].append(conn)
+        }
+        let groups = buckets.map { (name, list) -> ProcessConnectionGroup in
+            var tDown: Int64 = 0
+            var tUp: Int64 = 0
+            var sDown: Int64 = 0
+            var sUp: Int64 = 0
+            var channelSet: Set<String> = []
+            for c in list {
+                tDown += c.download
+                tUp += c.upload
+                if let sp = store.connectionSpeeds[c.id] {
+                    sDown += sp.down
+                    sUp += sp.up
+                }
+                if c.chains.first == "DIRECT" {
+                    channelSet.insert("DIRECT")
+                } else if c.chains.contains(where: { Self.aiChainTokens.contains($0) }) {
+                    channelSet.insert(DualChannelConfigGenerator.aiChannelGroup)
+                } else if let top = c.chains.last {
+                    channelSet.insert(top)
+                }
+            }
+            return ProcessConnectionGroup(
+                id: name,
+                processName: name,
+                connections: list,
+                totalDown: tDown,
+                totalUp: tUp,
+                speedDown: sDown,
+                speedUp: sUp,
+                channels: Array(channelSet).sorted()
+            )
+        }
+
+        switch sortMode {
+        case .speed:
+            return groups.sorted { ($0.speedDown + $0.speedUp) > ($1.speedDown + $1.speedUp) }
+        case .traffic, .newest:
+            return groups.sorted { ($0.totalDown + $0.totalUp) > ($1.totalDown + $1.totalUp) }
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            AetherGlassContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        TextField("过滤域名、进程、规则或链路…（右键可快速加规则）", text: $filterText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule()
-                            .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
-                            .overlay(Capsule().strokeBorder(AetherTheme.specularRim, lineWidth: 0.7))
-                    )
-
-                    Text("\(filtered.count) 条")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
+            VStack(spacing: 9) {
+                AetherGlassContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            TextField("过滤域名、进程、规则或链路…（右键可快速加规则）", text: $filterText)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12.5))
+                        }
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 7)
-                        .aetherGlassControl(in: Capsule(), interactive: false)
+                        .background(
+                            Capsule()
+                                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+                                .overlay(Capsule().strokeBorder(AetherTheme.specularRim, lineWidth: 0.7))
+                        )
 
-                    Button(role: .destructive) {
-                        Task { await store.closeAllConnections() }
-                    } label: {
-                        Label("断开全部", systemImage: "xmark.circle")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(AetherTheme.coral)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                            .aetherGlassControl(in: Capsule(), tint: AetherTheme.coral, interactive: true)
+                        Button {
+                            withAnimation(AetherTheme.springSnappy) {
+                                groupByProcess.toggle()
+                            }
+                        } label: {
+                            Label("按进程", systemImage: groupByProcess ? "square.stack.3d.up.fill" : "square.stack.3d.up")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(groupByProcess ? AetherTheme.emerald : .secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .aetherGlassControl(in: Capsule(), tint: groupByProcess ? AetherTheme.emerald : nil, interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .help("按应用进程聚合查看各通道流量")
+
+                        Menu {
+                            ForEach(ConnectionSortMode.allCases) { mode in
+                                Button {
+                                    sortMode = mode
+                                } label: {
+                                    if mode == sortMode {
+                                        Label(mode.rawValue, systemImage: "checkmark")
+                                    } else {
+                                        Text(mode.rawValue)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label(sortMode.rawValue, systemImage: "arrow.up.arrow.down")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .aetherGlassControl(in: Capsule(), interactive: true)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+
+                        Button(role: .destructive) {
+                            Task { await store.closeAllConnections() }
+                        } label: {
+                            Label("断开全部", systemImage: "xmark.circle")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(AetherTheme.coral)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .aetherGlassControl(in: Capsule(), tint: AetherTheme.coral, interactive: true)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                }
+
+                // Channel filter pills strip
+                HStack(spacing: 6) {
+                    ForEach(ConnectionChannelFilter.allCases) { f in
+                        let isSel = channelFilter == f
+                        let tint = filterColor(f)
+                        Button {
+                            withAnimation(AetherTheme.springSnappy) {
+                                channelFilter = f
+                            }
+                        } label: {
+                            Text(f.rawValue)
+                                .font(.system(size: 11, weight: isSel ? .semibold : .medium))
+                                .foregroundStyle(isSel ? tint : .secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule()
+                                        .fill(isSel ? tint.opacity(0.14) : AetherTheme.cardFill)
+                                        .overlay(
+                                            Capsule().strokeBorder(isSel ? tint.opacity(0.32) : AetherTheme.hairline, lineWidth: 0.6)
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                    Text(groupByProcess ? "\(groupedByProcess.count) 个进程 · \(filtered.count) 条连接" : "\(filtered.count) 条连接")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.leading, 8)
-            .padding(.trailing, 20)
-            .padding(.top, 20)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 24)
+            .padding(.top, 30)
+            .padding(.bottom, 10)
 
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 7) {
-                    ForEach(filtered) { conn in
-                        ConnectionRowView(
-                            conn: conn,
-                            maskIP: store.maskIPAddresses,
-                            onClose: {
-                                Task { await store.closeConnection(id: conn.id) }
-                            },
-                            onAddRule: { matchType, value, target in
-                                Task { await store.addCustomRule(matchType: matchType, value: value, target: target, applyImmediately: true) }
-                            },
-                            onCopyHost: { host in
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(host, forType: .string)
-                                store.showToast("已复制：\(host)")
-                            }
-                        )
+                    if groupByProcess {
+                        ForEach(groupedByProcess) { group in
+                            ProcessGroupRowView(
+                                group: group,
+                                maskIP: store.maskIPAddresses,
+                                onAddRule: { target in
+                                    guard group.processName != "系统 / 未知进程" else { return }
+                                    Task {
+                                        await store.addCustomRule(
+                                            matchType: .processName,
+                                            value: group.processName,
+                                            target: target,
+                                            applyImmediately: true
+                                        )
+                                    }
+                                },
+                                onCloseProcess: {
+                                    Task { await store.closeConnectionsForProcess(group.processName) }
+                                }
+                            )
+                        }
+                    } else {
+                        ForEach(filtered) { conn in
+                            let sp = store.connectionSpeeds[conn.id] ?? (0, 0)
+                            ConnectionRowView(
+                                conn: conn,
+                                speedDown: sp.down,
+                                speedUp: sp.up,
+                                maskIP: store.maskIPAddresses,
+                                onClose: {
+                                    Task { await store.closeConnection(id: conn.id) }
+                                },
+                                onAddRule: { matchType, value, target in
+                                    Task { await store.addCustomRule(matchType: matchType, value: value, target: target, applyImmediately: true) }
+                                },
+                                onCopyHost: { host in
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(host, forType: .string)
+                                    store.showToast("已复制：\(host)")
+                                }
+                            )
+                        }
                     }
                 }
-                .padding(.leading, 8)
-                .padding(.trailing, 20)
-                .padding(.bottom, 22)
+                .padding(.horizontal, 22)
+                .padding(.bottom, 92)
             }
+        }
+    }
+
+    private func filterColor(_ f: ConnectionChannelFilter) -> Color {
+        switch f {
+        case .all: return .primary
+        case .ai: return AetherTheme.emerald
+        case .daily: return AetherTheme.sky
+        case .direct: return .secondary
+        }
+    }
+}
+
+private struct ProcessGroupRowView: View {
+    let group: ProcessConnectionGroup
+    let maskIP: Bool
+    let onAddRule: (CustomRuleTarget) -> Void
+    let onCloseProcess: () -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(AetherTheme.springSnappy) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                        Image(systemName: "app.dashed")
+                            .font(.system(size: 13))
+                            .foregroundStyle(AetherTheme.emerald)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(group.processName)
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("\(group.connections.count) 条")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(AetherTheme.cardFill))
+                            }
+                            HStack(spacing: 5) {
+                                ForEach(group.channels, id: \.self) { ch in
+                                    let isAI = ch == DualChannelConfigGenerator.aiChannelGroup
+                                    let isDirect = ch == "DIRECT"
+                                    Text(ch)
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(isAI ? AetherTheme.emerald : (isDirect ? .secondary : AetherTheme.sky))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(isAI ? AetherTheme.emeraldSoft : (isDirect ? AetherTheme.cardFill : AetherTheme.skySoft)))
+                                }
+                            }
+                        }
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    if group.speedDown > 0 || group.speedUp > 0 {
+                        Text("↓ \(ByteFormatter.speed(group.speedDown))  ↑ \(ByteFormatter.speed(group.speedUp))")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(AetherTheme.emerald)
+                    }
+                    Text("累计 ↓ \(ByteFormatter.size(group.totalDown))  ↑ \(ByteFormatter.size(group.totalUp))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if expanded {
+                VStack(spacing: 4) {
+                    ForEach(group.connections.prefix(20)) { conn in
+                        HStack(spacing: 8) {
+                            Text(maskIP ? IPMasker.maskIfIP(conn.metadata.displayHost) : conn.metadata.displayHost)
+                                .font(.system(size: 11, design: .monospaced))
+                                .lineLimit(1)
+                            Spacer()
+                            Text(conn.displayChain)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Text("↓ \(ByteFormatter.size(conn.download))")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(AetherTheme.cardFill))
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.68))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(AetherTheme.hairline, lineWidth: 0.6))
+        )
+        .contextMenu {
+            if group.processName != "系统 / 未知进程" {
+                Button("进程「\(group.processName)」加入「反重力·AI」") { onAddRule(.ai) }
+                Button("进程「\(group.processName)」加入「日常海外」") { onAddRule(.daily) }
+                Button("进程「\(group.processName)」加入直连 (DIRECT)") { onAddRule(.direct) }
+                Divider()
+            }
+            Button("断开此进程全部连接", role: .destructive, action: onCloseProcess)
         }
     }
 }
 
 private struct ConnectionRowView: View {
     let conn: MihomoConnection
+    let speedDown: Int64
+    let speedUp: Int64
     let maskIP: Bool
     let onClose: () -> Void
     let onAddRule: (CustomRuleMatchType, String, CustomRuleTarget) -> Void
@@ -153,9 +483,16 @@ private struct ConnectionRowView: View {
                     .background(Capsule().fill(isDirect ? AetherTheme.cardFill : AetherTheme.emeraldSoft))
                     .lineLimit(1)
 
-                Text("↓ \(ByteFormatter.size(conn.download))  ↑ \(ByteFormatter.size(conn.upload))")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    if speedDown > 0 || speedUp > 0 {
+                        Text("↓\(ByteFormatter.speed(speedDown))")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(AetherTheme.emerald)
+                    }
+                    Text("↓ \(ByteFormatter.size(conn.download))  ↑ \(ByteFormatter.size(conn.upload))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if hovering {

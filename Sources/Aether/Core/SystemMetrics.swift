@@ -17,6 +17,12 @@ enum SystemMetrics {
         return Double(info.phys_footprint) / (1024.0 * 1024.0)
     }
 
+    /// Prompts macOS `libmalloc` to return freed empty heap pages back to the OS promptly
+    /// after tab switches or window hide instead of retaining fragmented slabs in `phys_footprint`.
+    static func reclaimIdleHeapMemory() {
+        _ = Darwin.malloc_zone_pressure_relief(nil, 0)
+    }
+
     /// Detects the active default-route physical network service (Ethernet, USB-C LAN, Wi-Fi, etc.)
     /// via `/sbin/route -n get default` + `networksetup -listnetworkserviceorder`, falling back to Wi-Fi.
     static func primaryNetworkService() -> String {
@@ -80,10 +86,16 @@ enum SystemMetrics {
         return nil
     }
 
+    static let proxyBypassDomains: [String] = [
+        "127.0.0.1", "localhost", "::1", "*.local",
+        "169.254.0.0/16", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "100.64.0.0/10"
+    ]
+
     /// Enables or disables macOS HTTP/HTTPS/SOCKS system proxy synchronously (safe for applicationWillTerminate).
     static func setSystemProxy(enabled: Bool, port: Int, service: String? = nil) {
         let svc = service ?? primaryNetworkService()
         let cmds: [[String]] = enabled ? [
+            ["-setproxybypassdomains", svc] + proxyBypassDomains,
             ["-setwebproxy", svc, "127.0.0.1", "\(port)"],
             ["-setsecurewebproxy", svc, "127.0.0.1", "\(port)"],
             ["-setsocksfirewallproxy", svc, "127.0.0.1", "\(port)"],

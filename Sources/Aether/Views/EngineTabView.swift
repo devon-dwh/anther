@@ -7,6 +7,8 @@ struct EngineTabView: View {
     @State private var isAdding = false
     @State private var addError: String?
     @State private var showPrivacySheet = false
+    @State private var showConfigSheet = false
+    @State private var sanitizedYAMLText = ""
 
     // Custom HTTP attach inline state
     @State private var showCustomHTTP = false
@@ -21,21 +23,63 @@ struct EngineTabView: View {
                     Text("内核与订阅")
                         .font(.system(size: 20, weight: .bold, design: .rounded))
                     Spacer()
-                    Button {
-                        showPrivacySheet = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc.text")
-                                .font(.system(size: 11))
-                            Text("隐私与协议")
-                                .font(.system(size: 11.5, weight: .medium))
+                    AetherGlassContainer(spacing: 6) {
+                        HStack(spacing: 6) {
+                            Button {
+                                sanitizedYAMLText = store.loadSanitizedRuntimeYAML()
+                                showConfigSheet = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "doc.plaintext")
+                                        .font(.system(size: 11))
+                                    Text("生效配置")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .aetherGlassControl(in: Capsule(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .help("查看自动脱敏后的运行态 config.yaml")
+
+                            Button {
+                                let report = store.buildSanitizedDiagnosticsReport()
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(report, forType: .string)
+                                store.showToast("已复制脱敏诊断报告到剪贴板")
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "stethoscope")
+                                        .font(.system(size: 11))
+                                    Text("诊断报告")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .aetherGlassControl(in: Capsule(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
+                            .help("复制脱敏诊断信息用于排查问题")
+
+                            Button {
+                                showPrivacySheet = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "doc.text")
+                                        .font(.system(size: 11))
+                                    Text("隐私与协议")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .aetherGlassControl(in: Capsule(), interactive: true)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .aetherGlassControl(in: Capsule(), interactive: true)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 independentTunDaemonCard
@@ -43,13 +87,20 @@ struct EngineTabView: View {
                 preferencesCard
                 appUpdateCard
             }
-            .padding(.top, 20)
-            .padding(.trailing, 20)
-            .padding(.bottom, 22)
-            .padding(.leading, 8)
+            .padding(.top, 30)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 92)
         }
         .sheet(isPresented: $showPrivacySheet) {
             PrivacyAndTermsSheet()
+        }
+        .sheet(isPresented: $showConfigSheet) {
+            SanitizedConfigViewerSheet(yamlText: sanitizedYAMLText)
+        }
+        .onAppear {
+            if store.isConnected && store.ruleProviders.isEmpty {
+                Task { await store.refreshRuleProviders() }
+            }
         }
     }
 
@@ -134,6 +185,24 @@ struct EngineTabView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(store.isDaemonBusy || !store.isConnected)
+
+                    Button {
+                        Task { await store.updateAllRuleProviders() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if store.isUpdatingRuleProviders {
+                                ProgressView().controlSize(.mini).scaleEffect(0.75)
+                            }
+                            Text(store.ruleProviders.isEmpty ? "更新规则集" : "更新规则集(\(store.ruleProviders.count))")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7.5)
+                        .background(Capsule().fill(AetherTheme.cardFill))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isUpdatingRuleProviders || !store.isConnected)
 
                     if store.isUsingStandaloneEngine {
                         Button {
@@ -257,6 +326,17 @@ struct EngineTabView: View {
                         }
                     )
                 )
+
+                Divider().opacity(0.35)
+
+                preferenceToggleRow(
+                    title: "菜单栏显示实时网速",
+                    subtitle: "默认关闭以保持后台 0% 唤醒；开启后在顶部状态栏图标旁显示实时峰值速率",
+                    binding: Binding(
+                        get: { store.showMenuBarSpeed },
+                        set: { store.showMenuBarSpeed = $0 }
+                    )
+                )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -367,8 +447,12 @@ struct EngineTabView: View {
             .controlSize(.small)
 
         case .available(let release):
-            Button("下载 v\(release.version)") {
-                store.updater.downloadAndStage(release, silent: false)
+            Button(store.updater.canSelfReplaceCurrentBundle ? "下载 v\(release.version)" : "前往 GitHub") {
+                if store.updater.canSelfReplaceCurrentBundle {
+                    store.updater.downloadAndStage(release, silent: false)
+                } else {
+                    NSWorkspace.shared.open(release.htmlURL)
+                }
             }
             .buttonStyle(.borderedProminent)
             .tint(AetherTheme.sky)
@@ -396,6 +480,21 @@ struct EngineTabView: View {
                     Text("订阅")
                         .font(.system(size: 14, weight: .semibold))
                     Spacer()
+                    HStack(spacing: 6) {
+                        Text("自动更新")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Picker("", selection: Binding(
+                            get: { store.subscriptionAutoUpdate },
+                            set: { store.subscriptionAutoUpdate = $0 }
+                        )) {
+                            ForEach(SubscriptionAutoUpdateInterval.allCases) { opt in
+                                Text(opt.label).tag(opt)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 96)
+                    }
                     if store.locateSourceSubscriptionPath() != nil && store.subscriptions.isEmpty {
                         Text("已发现本机订阅")
                             .font(.system(size: 11, design: .monospaced))
@@ -524,6 +623,52 @@ struct EngineTabView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Sanitized Runtime YAML Viewer Sheet
+
+private struct SanitizedConfigViewerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let yamlText: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("当前生效配置（已自动脱敏）")
+                        .font(.system(size: 15.5, weight: .bold, design: .rounded))
+                    Text("已隐藏节点密码、UUID、密钥与订阅链接")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("复制") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(yamlText, forType: .string)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Button("关闭") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AetherTheme.emerald)
+                    .controlSize(.small)
+            }
+
+            Divider()
+
+            ScrollView([.vertical, .horizontal]) {
+                Text(yamlText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .background(RoundedRectangle(cornerRadius: 10).fill(AetherTheme.cardFill))
+        }
+        .padding(18)
+        .frame(width: 640, height: 480)
     }
 }
 

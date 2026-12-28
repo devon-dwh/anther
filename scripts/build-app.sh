@@ -39,7 +39,12 @@ chmod +x "${APP_DIR}/Contents/Resources/scripts/"*.sh
 
 # Bundle official Mihomo core binary inside Aether.app/Contents/Helpers/mihomo
 MIHOMO_SRC=""
-for cand in "/opt/homebrew/bin/mihomo" "/usr/local/bin/mihomo" "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"; do
+for cand in \
+  "/opt/homebrew/bin/mihomo" \
+  "/usr/local/bin/mihomo" \
+  "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo" \
+  "/Library/Application Support/Aether/bin/mihomo" \
+  "/Applications/Aether.app/Contents/Helpers/mihomo"; do
   if [[ -x "${cand}" ]]; then
     MIHOMO_SRC="${cand}"
     break
