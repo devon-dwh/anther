@@ -75,11 +75,11 @@ cp -f "$STAGED_CONFIG" "$RT_DIR/config.yaml"
 chown "${USER_UID}:staff" "$RT_DIR/config.yaml"
 chmod 600 "$RT_DIR/config.yaml"
 
-# Validate config BEFORE reloading daemon (`concord -t` takes `-c` only, not `-d`)
+# Validate config BEFORE reloading daemon with SAFE_PATHS enforced (`concord -t` takes `-c` only, not `-d`)
 if [ "$CORE_KIND" = "concord" ]; then
-  "$BIN_DIR/concord" -t -c "$RT_DIR/config.yaml"
+  SAFE_PATHS="$RT_DIR" "$BIN_DIR/concord" -t -c "$RT_DIR/config.yaml"
 else
-  "$BIN_DIR/mihomo" -t -d "$RT_DIR" -f "$RT_DIR/config.yaml"
+  SAFE_PATHS="$RT_DIR" "$BIN_DIR/mihomo" -t -d "$RT_DIR" -f "$RT_DIR/config.yaml"
 fi
 
 # Write controller metadata (owner-only 0600) by reading directly from 0600 config.yaml
@@ -136,6 +136,7 @@ while [ \$w -lt 20 ]; do
   w=\$((w + 1))
 done
 
+export SAFE_PATHS="$RT_DIR"
 exec "$BIN_DIR/concord" run -d "$RT_DIR"
 EOF
 else

@@ -48,14 +48,14 @@ enum CoreKind: String, CaseIterable, Identifiable, Codable, Sendable {
     var badgeText: String {
         switch self {
         case .mihomo: return "Go · 稳定主力"
-        case .concord: return "Rust · 极致轻量"
+        case .concord: return "Rust · 实验轻量"
         }
     }
 
     var tagline: String {
         switch self {
-        case .mihomo: return "百万级验证的经典内核，生态兼容性最佳"
-        case .concord: return "Rust 自研内核，内存占用更低，支持 smart 分组"
+        case .mihomo: return "百万级验证的经典内核，Claude 防封与生态兼容性最佳"
+        case .concord: return "Rust 实验内核，内存更低；重度 Claude 防封建议优先使用 Mihomo"
         }
     }
 
@@ -285,15 +285,15 @@ struct CustomRuleItem: Codable, Identifiable, Equatable, Sendable {
 }
 
 enum AIChannelStrategy: String, CaseIterable, Identifiable, Codable, Sendable {
-    case fallback = "fallback"
     case manual = "select"
+    case fallback = "fallback"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .fallback: return "故障转移（防跳 IP）"
-        case .manual: return "手动锁定节点"
+        case .manual: return "手动锁定单节点（推荐）"
+        case .fallback: return "故障转移（断联自动切）"
         }
     }
 }
@@ -322,11 +322,12 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
     var snifferEnabled: Bool = true
     var strictRoute: Bool = true
     var enforceTLSValidation: Bool = false
+    var routeAllGoogleToAI: Bool = false
     var allowLan: Bool = false
     var mixedPort: Int = 7890
     var aiNodeFilterPattern: String = ""
     var dailyNodeFilterPattern: String = ""
-    var aiStrategy: AIChannelStrategy = .fallback
+    var aiStrategy: AIChannelStrategy = .manual
     var hostingMode: ConfigHostingMode = .dualChannel
 
     init(
@@ -336,11 +337,12 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         snifferEnabled: Bool = true,
         strictRoute: Bool = true,
         enforceTLSValidation: Bool = false,
+        routeAllGoogleToAI: Bool = false,
         allowLan: Bool = false,
         mixedPort: Int = 7890,
         aiNodeFilterPattern: String = "",
         dailyNodeFilterPattern: String = "",
-        aiStrategy: AIChannelStrategy = .fallback,
+        aiStrategy: AIChannelStrategy = .manual,
         hostingMode: ConfigHostingMode = .dualChannel
     ) {
         self.blockQUIC = blockQUIC
@@ -349,6 +351,7 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         self.snifferEnabled = snifferEnabled
         self.strictRoute = strictRoute
         self.enforceTLSValidation = enforceTLSValidation
+        self.routeAllGoogleToAI = routeAllGoogleToAI
         self.allowLan = allowLan
         self.mixedPort = mixedPort
         self.aiNodeFilterPattern = aiNodeFilterPattern
@@ -365,11 +368,12 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         self.snifferEnabled = (try? c.decode(Bool.self, forKey: .snifferEnabled)) ?? true
         self.strictRoute = (try? c.decode(Bool.self, forKey: .strictRoute)) ?? true
         self.enforceTLSValidation = (try? c.decode(Bool.self, forKey: .enforceTLSValidation)) ?? false
+        self.routeAllGoogleToAI = (try? c.decode(Bool.self, forKey: .routeAllGoogleToAI)) ?? false
         self.allowLan = (try? c.decode(Bool.self, forKey: .allowLan)) ?? false
         self.mixedPort = (try? c.decode(Int.self, forKey: .mixedPort)) ?? 7890
         self.aiNodeFilterPattern = (try? c.decode(String.self, forKey: .aiNodeFilterPattern)) ?? ""
         self.dailyNodeFilterPattern = (try? c.decode(String.self, forKey: .dailyNodeFilterPattern)) ?? ""
-        self.aiStrategy = (try? c.decode(AIChannelStrategy.self, forKey: .aiStrategy)) ?? .fallback
+        self.aiStrategy = (try? c.decode(AIChannelStrategy.self, forKey: .aiStrategy)) ?? .manual
         self.hostingMode = (try? c.decode(ConfigHostingMode.self, forKey: .hostingMode)) ?? .dualChannel
     }
 
@@ -380,6 +384,7 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
             && snifferEnabled == other.snifferEnabled
             && strictRoute == other.strictRoute
             && enforceTLSValidation == other.enforceTLSValidation
+            && routeAllGoogleToAI == other.routeAllGoogleToAI
             && aiNodeFilterPattern == other.aiNodeFilterPattern
             && dailyNodeFilterPattern == other.dailyNodeFilterPattern
             && aiStrategy == other.aiStrategy

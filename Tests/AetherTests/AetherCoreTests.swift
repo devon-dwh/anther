@@ -95,9 +95,32 @@ final class AetherCoreTests: XCTestCase {
             socketPath: "/tmp/test.sock"
         )
         XCTAssertTrue(generated.contains("extra_provider:"), "Non-vps11 proxy providers must be preserved")
-        XCTAssertTrue(generated.contains("type: fallback"), "AI channel auto group must use fallback instead of low-tolerance url-test")
+        XCTAssertTrue(generated.contains("type: fallback"), "AI fallback group definition must remain available")
         XCTAssertTrue(generated.contains("PROCESS-NAME,Antigravity,反重力·AI"), "Swift built-in AI processes must be injected")
+        XCTAssertTrue(generated.contains("PROCESS-NAME,Claude Helper,反重力·AI"), "Claude Helper processes must be routed to AI channel")
         XCTAssertTrue(generated.contains("DOMAIN-SUFFIX,claude.ai,反重力·AI"), "Swift built-in AI domains must be injected")
+        XCTAssertTrue(generated.contains("DOMAIN-SUFFIX,ipwho.is,反重力·AI"), "Fallback purity probe ipwho.is must stay on AI channel")
+        XCTAssertTrue(generated.contains("DOMAIN-SUFFIX,ipinfo.io,反重力·AI"), "Fallback purity probe ipinfo.io must stay on AI channel")
+        XCTAssertFalse(generated.contains("RULE-SET,google-domain,反重力·AI"), "General Google bulk traffic should not burn AI channel by default")
+        // Verify default manual strategy puts the concrete AI node before aiAutoGroup in selector
+        let aiGroupRange = generated.range(of: "name: 反重力·AI")
+        let nodeRange = generated.range(of: "- 美国家宽【渠道1】-01")
+        let autoRange = generated.range(of: "- 渠道1择优")
+        XCTAssertNotNil(aiGroupRange)
+        XCTAssertNotNil(nodeRange)
+        XCTAssertNotNil(autoRange)
+        if let nr = nodeRange, let ar = autoRange {
+            XCTAssertLessThan(nr.lowerBound, ar.lowerBound, "Default manual AI strategy must lock onto concrete leaf node first")
+        }
+
+        // Verify opt-in routeAllGoogleToAI routes google-domain into AI channel
+        let googlePolicy = RulePolicySettings(routeAllGoogleToAI: true)
+        let generatedWithGoogle = try await DualChannelConfigGenerator.generateConfigYAML(
+            fromSourceProfilePath: tmp.path,
+            socketPath: "/tmp/test.sock",
+            policy: googlePolicy
+        )
+        XCTAssertTrue(generatedWithGoogle.contains("RULE-SET,google-domain,反重力·AI"))
     }
 
     func testYAMLGeneratorCustomNodeFilterPatternsAndManualStrategy() async throws {

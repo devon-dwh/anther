@@ -316,7 +316,7 @@ struct OverviewTabView: View {
                         Button {
                             Task {
                                 await store.selectNode(group: dailyGroup.name, node: option)
-                                await store.checkExitPurity(includeMatrix: false)
+                                await store.checkExitPurity(includeMatrix: false, includeClaudeTrace: false)
                             }
                         } label: {
                             Text(shortOptionLabel(option))

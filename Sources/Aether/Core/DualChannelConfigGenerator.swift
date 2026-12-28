@@ -22,7 +22,7 @@ enum DualChannelConfigGenerator {
 
     static let builtInAIProcesses: [String] = [
         "Antigravity", "Antigravity Helper", "language_server", "agy",
-        "claude", "Claude",
+        "claude", "Claude", "Claude Helper", "Claude Helper (Renderer)", "Claude Helper (GPU)", "Claude Helper (Plugin)",
         "codex", "Codex", "Codex (Aperitif)", "ChatGPT", "node_repl",
         "Cursor", "Cursor Helper", "Windsurf", "Warp",
         "Gemini", "opencode", "magpie", "magpie-bun"
@@ -45,7 +45,8 @@ enum DualChannelConfigGenerator {
         "intercom.io", "intercomcdn.com",
         "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
         "sora.com", "auth0.com", "arkoselabs.com", "funcaptcha.com", "livekit.cloud",
-        "stripe.com", "stripe.network", "hcaptcha.com", "challenges.cloudflare.com", "ippure.com",
+        "stripe.com", "stripe.network", "hcaptcha.com", "challenges.cloudflare.com",
+        "ippure.com", "ipwho.is", "ipinfo.io",
         "cursor.sh", "cursor.com", "codeium.com", "windsurf.com",
         "githubcopilot.com", "grazie.ai", "jetbrains.ai",
         "x.ai", "grok.com", "perplexity.ai", "openrouter.ai", "huggingface.co", "hf.co"
@@ -100,13 +101,14 @@ block_ipv6 = policy.key?("blockIPv6") ? policy["blockIPv6"] : true
 sniffer_enabled = policy.key?("snifferEnabled") ? policy["snifferEnabled"] : true
 strict_route = policy.key?("strictRoute") ? policy["strictRoute"] : true
 enforce_tls_validation = policy.key?("enforceTLSValidation") ? policy["enforceTLSValidation"] : false
+route_all_google_to_ai = policy.key?("routeAllGoogleToAI") ? policy["routeAllGoogleToAI"] : false
 allow_lan = policy.key?("allowLan") ? policy["allowLan"] : false
 mixed_port = (policy["mixedPort"] || 7890).to_i
 mixed_port = 7890 if mixed_port < 1024 || mixed_port > 65535
 ai_filter_custom = (policy["aiNodeFilterPattern"] || "").to_s.strip
 daily_filter_custom = (policy["dailyNodeFilterPattern"] || "").to_s.strip
-ai_strategy = (policy["aiStrategy"] || "fallback").to_s.strip
-ai_strategy = "fallback" unless ["fallback", "select"].include?(ai_strategy)
+ai_strategy = (policy["aiStrategy"] || "select").to_s.strip
+ai_strategy = "select" unless ["fallback", "select"].include?(ai_strategy)
 hosting_mode = (policy["hostingMode"] || "dualChannel").to_s.strip
 hosting_mode = "dualChannel" unless ["dualChannel", "preserveGroups"].include?(hosting_mode)
 is_concord = (core_kind == "concord")
@@ -387,12 +389,13 @@ ai_dns_servers = [
   "https://cloudflare-dns.com/dns-query##{ai_group}",
   "https://dns.google/dns-query##{ai_group}"
 ]
+ai_rule_set_policy_key = route_all_google_to_ai ? "rule-set:ai-domain,google-domain" : "rule-set:ai-domain"
 nameserver_policy = {
   "rule-set:private-domain,china-domain" => [
     "https://dns.alidns.com/dns-query",
     "https://doh.pub/dns-query"
   ],
-  "rule-set:ai-domain,google-domain" => ai_dns_servers
+  ai_rule_set_policy_key => ai_dns_servers
 }
 if !ai_domains.empty?
   ai_domain_policy_key = ai_domains.map { |d| "+.#{d}" }.join(",")
@@ -458,13 +461,13 @@ cfg["rule-providers"] = {
     "type" => "http", "behavior" => "domain", "format" => "mrs",
     "path" => "./ruleset/metacubex-category-ai-!cn.mrs",
     "url" => "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ai-!cn.mrs",
-    "proxy" => ai_group, "interval" => 86400
+    "proxy" => daily_group, "interval" => 86400
   },
   "google-domain" => {
     "type" => "http", "behavior" => "domain", "format" => "mrs",
     "path" => "./ruleset/metacubex-google.mrs",
     "url" => "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/google.mrs",
-    "proxy" => ai_group, "interval" => 86400
+    "proxy" => daily_group, "interval" => 86400
   },
   "foreign-domain" => {
     "type" => "http", "behavior" => "domain", "format" => "mrs",
@@ -510,7 +513,9 @@ custom_rules.each { |r| rules << r unless r.to_s.strip.empty? }
 ai_processes.each { |p| rules << "PROCESS-NAME,#{p},#{ai_group}" }
 ai_domains.each { |d| rules << "DOMAIN-SUFFIX,#{d},#{ai_group}" }
 rules << "RULE-SET,ai-domain,#{ai_group}"
-rules << "RULE-SET,google-domain,#{ai_group}"
+if route_all_google_to_ai
+  rules << "RULE-SET,google-domain,#{ai_group}"
+end
 rules << "RULE-SET,foreign-domain,#{daily_group}"
 rules << "RULE-SET,china-domain,DIRECT"
 rules << "RULE-SET,china-ip,DIRECT,no-resolve"

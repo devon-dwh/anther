@@ -504,6 +504,15 @@ struct RulesTabView: View {
                             set: { v in store.updateRulePolicy { $0.enforceTLSValidation = v } }
                         )
                     )
+                    Divider().opacity(0.35)
+                    policyToggleRow(
+                        title: "Google 全家桶走 AI 通道",
+                        subtitle: "默认关闭以节省 AI 家宽流量（Gemini / AI Studio / Antigravity / Google 登录仍始终走 AI 通道）",
+                        binding: Binding(
+                            get: { store.rulePolicy.routeAllGoogleToAI },
+                            set: { v in store.updateRulePolicy { $0.routeAllGoogleToAI = v } }
+                        )
+                    )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -539,9 +548,9 @@ struct RulesTabView: View {
 
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("AI 通道自动选路策略")
+                                Text("AI 通道选路策略")
                                     .font(.system(size: 13, weight: .medium))
-                                Text("故障转移仅在断联时切换节点；手动锁定适合固定单条住宅 IP")
+                                Text("默认手动锁定单节点（杜绝短时抖动引发 Claude 双跳 IP）；故障转移仅在断联时自动切换")
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(.secondary)
                             }

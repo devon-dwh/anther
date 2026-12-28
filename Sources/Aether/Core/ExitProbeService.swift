@@ -113,8 +113,10 @@ enum ExitProbeService {
         return (.available, loc)
     }
 
-    /// Runs multi-source exit purity detection (IPPure -> ipwho.is -> ipinfo.io -> Cloudflare trace fallback).
-    static func probeExitPurity(proxyPort: Int?) async -> ExitPurityReport? {
+    /// Runs multi-source exit purity detection (IPPure -> ipwho.is -> ipinfo.io -> optional Cloudflare trace fallback).
+    /// Set `includeClaudeTrace: false` for passive background checks (startup/wake/network change) so Aether never
+    /// sends unsolicited automated requests to `claude.ai/cdn-cgi/trace`.
+    static func probeExitPurity(proxyPort: Int?, includeClaudeTrace: Bool = true) async -> ExitPurityReport? {
         let session = makeProbeSession(proxyPort: proxyPort)
         defer { session.finishTasksAndInvalidate() }
         let start = Date()
@@ -135,7 +137,7 @@ enum ExitProbeService {
             return try? JSONDecoder().decode(IPPureResponse.self, from: data)
         }()
 
-        async let claudeTrace = fetchTrace("https://claude.ai/cdn-cgi/trace")
+        async let claudeTrace: TraceResult? = includeClaudeTrace ? fetchTrace("https://claude.ai/cdn-cgi/trace") : nil
         async let dailyTrace = fetchTrace("https://cloudflare.com/cdn-cgi/trace")
 
         let (pure, claude, daily) = await (ippureResult, claudeTrace, dailyTrace)

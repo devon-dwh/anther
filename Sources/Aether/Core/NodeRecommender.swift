@@ -88,7 +88,7 @@ enum NodeRecommender {
     static func recommend(
         for group: MihomoProxyNode,
         allProxies: [String: MihomoProxyNode],
-        aiStrategy: AIChannelStrategy = .fallback
+        aiStrategy: AIChannelStrategy = .manual
     ) -> Recommendation? {
         guard let members = group.all, !members.isEmpty else { return nil }
         let groupName = group.name
