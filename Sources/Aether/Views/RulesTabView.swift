@@ -28,14 +28,10 @@ struct RulesTabView: View {
     @State private var ruleValue: String = ""
     @State private var target: CustomRuleTarget = .ai
 
-    // Built-in AI list disclosure
-    @State private var showBuiltInAI = false
-
     // Rule tester & kernel rules filter
     @State private var testQuery: String = ""
     @State private var kernelSearch: String = ""
     @State private var kernelTargetFilter: String = "ALL"
-    @State private var portText: String = "7890"
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -51,7 +47,7 @@ struct RulesTabView: View {
                         case .custom:
                             customRulesSection
                         case .policy:
-                            policySettingsSection
+                            RulesPolicyView()
                         case .inspect:
                             inspectAndTestSection
                         }
@@ -68,7 +64,6 @@ struct RulesTabView: View {
             }
         }
         .onAppear {
-            portText = "\(store.rulePolicy.mixedPort)"
             if store.activeKernelRules.isEmpty && store.isConnected {
                 Task { await store.refreshKernelRules() }
             }
@@ -77,10 +72,6 @@ struct RulesTabView: View {
             if next == .inspect && store.isConnected {
                 Task { await store.refreshKernelRules() }
             }
-        }
-        .onChange(of: store.rulePolicy.mixedPort) { _, newPort in
-            let str = "\(newPort)"
-            if portText != str { portText = str }
         }
     }
 
@@ -440,314 +431,6 @@ struct RulesTabView: View {
         } catch {
             store.showToast("导入失败：\(error.localizedDescription)", isError: true)
         }
-    }
-
-    // MARK: - SubTab 2: Visual Anti-Leak & Proxy Policy Switches
-
-    private var policySettingsSection: some View {
-        VStack(spacing: 14) {
-            AetherCard(padding: 16, cornerRadius: 18) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("AI 防泄露与核心分流开关")
-                        .font(.system(size: 14, weight: .semibold))
-
-                    policyToggleRow(
-                        title: "阻断海外 QUIC（UDP 443）",
-                        subtitle: "防止浏览器通过 HTTP/3 绕过代理或产生不稳定连接，强烈建议开启",
-                        binding: Binding(
-                            get: { store.rulePolicy.blockQUIC },
-                            set: { v in store.updateRulePolicy { $0.blockQUIC = v } }
-                        )
-                    )
-                    Divider().opacity(0.35)
-                    policyToggleRow(
-                        title: "阻断浏览器 / 系统 DoH & DoT 旁路",
-                        subtitle: "拦截 Chrome / Firefox / Apple Private Relay 及 853 端口加密 DNS 绕行，防止分流失效",
-                        binding: Binding(
-                            get: { store.rulePolicy.blockDoH },
-                            set: { v in store.updateRulePolicy { $0.blockDoH = v } }
-                        )
-                    )
-                    Divider().opacity(0.35)
-                    policyToggleRow(
-                        title: "禁止 IPv6 流量",
-                        subtitle: "避免本机 IPv6 泄漏真实位置或导致 AI 服务出口 IP 不一致",
-                        binding: Binding(
-                            get: { store.rulePolicy.blockIPv6 },
-                            set: { v in store.updateRulePolicy { $0.blockIPv6 = v } }
-                        )
-                    )
-                    Divider().opacity(0.35)
-                    policyToggleRow(
-                        title: "域名嗅探（Sniffer）",
-                        subtitle: "从 TLS / HTTP 流量还原真实域名，提高按域名分流的准确率",
-                        binding: Binding(
-                            get: { store.rulePolicy.snifferEnabled },
-                            set: { v in store.updateRulePolicy { $0.snifferEnabled = v } }
-                        )
-                    )
-                    Divider().opacity(0.35)
-                    policyToggleRow(
-                        title: "严格路由（Strict Route）",
-                        subtitle: "TUN 模式下接管所有系统出站流量，防止应用绕开虚拟网卡",
-                        binding: Binding(
-                            get: { store.rulePolicy.strictRoute },
-                            set: { v in store.updateRulePolicy { $0.strictRoute = v } }
-                        )
-                    )
-                    Divider().opacity(0.35)
-                    policyToggleRow(
-                        title: "强制校验代理节点 TLS 证书",
-                        subtitle: "关闭节点 skip-cert-verify 以防中间人劫持（若使用自签证书节点请保持关闭）",
-                        binding: Binding(
-                            get: { store.rulePolicy.enforceTLSValidation },
-                            set: { v in store.updateRulePolicy { $0.enforceTLSValidation = v } }
-                        )
-                    )
-                    Divider().opacity(0.35)
-                    policyToggleRow(
-                        title: "Google 全家桶走 AI 通道",
-                        subtitle: "默认关闭以节省 AI 家宽流量（Gemini / AI Studio / Antigravity / Google 登录仍始终走 AI 通道）",
-                        binding: Binding(
-                            get: { store.rulePolicy.routeAllGoogleToAI },
-                            set: { v in store.updateRulePolicy { $0.routeAllGoogleToAI = v } }
-                        )
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            AetherCard(padding: 16, cornerRadius: 18) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("配置托管模式与双通道匹配（适配任意订阅）")
-                        .font(.system(size: 14, weight: .semibold))
-
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("订阅配置托管模式")
-                                .font(.system(size: 13, weight: .medium))
-                            Text(store.rulePolicy.hostingMode.description)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 12)
-                        Picker("", selection: Binding(
-                            get: { store.rulePolicy.hostingMode },
-                            set: { v in store.updateRulePolicy { $0.hostingMode = v } }
-                        )) {
-                            ForEach(ConfigHostingMode.allCases) { mode in
-                                Text(mode.label).tag(mode)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 168)
-                    }
-
-                    if store.rulePolicy.hostingMode == .dualChannel {
-                        Divider().opacity(0.35)
-
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("AI 通道选路策略")
-                                    .font(.system(size: 13, weight: .medium))
-                                Text("默认手动锁定单节点（杜绝短时抖动引发 Claude 双跳 IP）；故障转移仅在断联时自动切换")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 12)
-                            Picker("", selection: Binding(
-                                get: { store.rulePolicy.aiStrategy },
-                                set: { v in store.updateRulePolicy { $0.aiStrategy = v } }
-                            )) {
-                                ForEach(AIChannelStrategy.allCases) { s in
-                                    Text(s.label).tag(s)
-                                }
-                            }
-                            .labelsHidden()
-                            .frame(width: 168)
-                        }
-
-                        Divider().opacity(0.35)
-
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("AI 通道节点关键词 / 正则")
-                                    .font(.system(size: 13, weight: .medium))
-                                Text("留空自动匹配美国家宽 / US 节点，可填如：家宽|住宅|US")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 12)
-                            TextField("自动识别", text: Binding(
-                                get: { store.rulePolicy.aiNodeFilterPattern },
-                                set: { v in store.updateRulePolicy { $0.aiNodeFilterPattern = v } }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .frame(width: 190)
-                        }
-
-                        Divider().opacity(0.35)
-
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("日常海外节点关键词 / 正则")
-                                    .font(.system(size: 13, weight: .medium))
-                                Text("留空自动使用非 AI 节点，可填如：香港|日本|新加坡|直连")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 12)
-                            TextField("自动识别", text: Binding(
-                                get: { store.rulePolicy.dailyNodeFilterPattern },
-                                set: { v in store.updateRulePolicy { $0.dailyNodeFilterPattern = v } }
-                            ))
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .frame(width: 190)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            AetherCard(padding: 16, cornerRadius: 18) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        Text("本地代理端口与局域网共享")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("支持零断流热更新")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(AetherTheme.emerald)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(AetherTheme.emeraldSoft))
-                    }
-
-                    policyToggleRow(
-                        title: "允许局域网设备连接（allow-lan）",
-                        subtitle: "开启后同一 Wi-Fi 下的手机或平板可通过本机 IP + 端口共享代理",
-                        binding: Binding(
-                            get: { store.rulePolicy.allowLan },
-                            set: { v in store.updateRulePolicy { $0.allowLan = v } }
-                        )
-                    )
-                    Divider().opacity(0.35)
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("本地混合代理端口（HTTP + SOCKS5）")
-                                .font(.system(size: 13, weight: .medium))
-                            Text("默认 7890，修改后点击底部「应用并生效」切换")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        TextField("7890", text: $portText)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                            .frame(width: 84)
-                            .onChange(of: portText) { _, val in
-                                let digits = val.filter(\.isNumber)
-                                if digits != val {
-                                    portText = digits
-                                    return
-                                }
-                                if let p = Int(digits), (1024...65535).contains(p), p != store.rulePolicy.mixedPort {
-                                    store.updateRulePolicy { $0.mixedPort = p }
-                                }
-                            }
-                            .onSubmit {
-                                if let p = Int(portText), (1024...65535).contains(p) {
-                                    store.updateRulePolicy { $0.mixedPort = p }
-                                } else {
-                                    portText = "\(store.rulePolicy.mixedPort)"
-                                    store.showToast("端口范围需在 1024–65535 之间", isError: true)
-                                }
-                            }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            // Built-in AI Protection List (read-only transparency)
-            AetherCard(padding: 16, cornerRadius: 18) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Button {
-                        withAnimation(AetherTheme.springSnappy) { showBuiltInAI.toggle() }
-                    } label: {
-                        HStack {
-                            Text("内置「反重力 · AI」自动防护清单")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Text("\(DualChannelConfigGenerator.builtInAIProcesses.count) 进程 · \(DualChannelConfigGenerator.builtInAIDomains.count) 域名")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(AetherTheme.emerald)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(AetherTheme.emeraldSoft))
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .rotationEffect(.degrees(showBuiltInAI ? 90 : 0))
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if showBuiltInAI {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("受保护进程（自动走家宽出口）")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            AetherFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
-                                ForEach(DualChannelConfigGenerator.builtInAIProcesses, id: \.self) { proc in
-                                    Text(proc)
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2.5)
-                                        .background(Capsule().fill(AetherTheme.emeraldSoft))
-                                }
-                            }
-
-                            Text("受保护核心域名")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.top, 4)
-                            AetherFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
-                                ForEach(DualChannelConfigGenerator.builtInAIDomains, id: \.self) { dom in
-                                    Text(dom)
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2.5)
-                                        .background(Capsule().fill(AetherTheme.cardFill))
-                                }
-                            }
-                        }
-                        .padding(.top, 4)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    private func policyToggleRow(title: String, subtitle: String, binding: Binding<Bool>) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                Text(subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 12)
-            Toggle("", isOn: binding)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - SubTab 3: Rule Hit Tester & Active Kernel Rules

@@ -612,4 +612,67 @@ final class AetherCoreTests: XCTestCase {
         XCTAssertEqual(out.status, 0)
         XCTAssertEqual(out.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "反重力·AI")
     }
+
+    func testAdvancedOverridesTunStackFiltersAndSafeMergeYAML() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("aether-adv-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let subYAML = """
+        proxies:
+          - name: "US-Residential-01"
+            type: ss
+            server: 1.2.3.4
+            port: 443
+            cipher: aes-128-gcm
+            password: secret
+        """
+        try subYAML.write(to: tmp, atomically: true, encoding: .utf8)
+
+        let mergeYAML = """
+        external-controller: 0.0.0.0:9999
+        secret: evil-override
+        tun:
+          mtu: 1500
+        dns:
+          prefer-h3: true
+        prepend-rules:
+          - DOMAIN-SUFFIX,corp.internal,DIRECT
+        append-rules:
+          - DOMAIN-SUFFIX,extra.tail,DIRECT
+        """
+
+        try await DualChannelConfigGenerator.validateMergeYAML(mergeYAML)
+
+        let policy = RulePolicySettings(
+            tunStack: .gvisor,
+            extraFakeIPFilters: ["+.corp.internal", "*.dev.local"],
+            extraRouteExcludeCIDRs: ["198.19.0.0/16", "10.200.0.0/16"],
+            advancedMergeYAML: mergeYAML
+        )
+        let generated = try await DualChannelConfigGenerator.generateConfigYAML(
+            fromSourceProfilePath: tmp.path,
+            socketPath: "/var/run/aether/mihomo.sock",
+            policy: policy
+        )
+
+        XCTAssertTrue(generated.contains("stack: gvisor"))
+        XCTAssertTrue(generated.contains("mtu: 1500"))
+        XCTAssertTrue(generated.contains("prefer-h3: true"))
+        XCTAssertTrue(generated.contains("+.corp.internal"))
+        XCTAssertTrue(generated.contains("198.19.0.0/16"))
+        XCTAssertTrue(generated.contains("10.200.0.0/16"))
+        XCTAssertTrue(generated.contains("DOMAIN-SUFFIX,corp.internal,DIRECT"))
+        XCTAssertTrue(generated.contains("DOMAIN-SUFFIX,extra.tail,DIRECT"))
+        // Protected controller keys must NEVER be overwritten by Merge YAML
+        XCTAssertFalse(generated.contains("0.0.0.0:9999"))
+        XCTAssertFalse(generated.contains("evil-override"))
+        XCTAssertTrue(generated.contains("/var/run/aether/mihomo.sock"))
+
+        // Malicious Ruby deserialization gadget in Merge YAML must be rejected
+        do {
+            try await DualChannelConfigGenerator.validateMergeYAML("--- !ruby/object:Gem::Installer\ni: x\n")
+            XCTFail("Malicious Ruby object in Merge YAML must be rejected")
+        } catch {
+            // Expected
+        }
+    }
 }

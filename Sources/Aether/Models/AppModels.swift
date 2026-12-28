@@ -47,15 +47,15 @@ enum CoreKind: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var badgeText: String {
         switch self {
-        case .mihomo: return "Go · 稳定主力"
-        case .concord: return "Rust · 实验轻量"
+        case .mihomo: return "Go · 主力"
+        case .concord: return "Rust · 实验"
         }
     }
 
     var tagline: String {
         switch self {
-        case .mihomo: return "百万级验证的经典内核，Claude 防封与生态兼容性最佳"
-        case .concord: return "Rust 实验内核，内存更低；重度 Claude 防封建议优先使用 Mihomo"
+        case .mihomo: return "经典稳定，生态与防封首选"
+        case .concord: return "轻量实验内核，内存更低"
         }
     }
 
@@ -298,6 +298,22 @@ enum AIChannelStrategy: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+enum TunStackMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case mixed = "mixed"
+    case system = "system"
+    case gvisor = "gvisor"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .mixed: return "Mixed（推荐）"
+        case .system: return "System（极速）"
+        case .gvisor: return "gVisor（高兼容）"
+        }
+    }
+}
+
 enum SubscriptionAutoUpdateInterval: Int, CaseIterable, Identifiable, Codable, Sendable {
     case off = 0
     case every12Hours = 12
@@ -329,6 +345,10 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
     var dailyNodeFilterPattern: String = ""
     var aiStrategy: AIChannelStrategy = .manual
     var hostingMode: ConfigHostingMode = .dualChannel
+    var tunStack: TunStackMode = .mixed
+    var extraFakeIPFilters: [String] = []
+    var extraRouteExcludeCIDRs: [String] = []
+    var advancedMergeYAML: String = ""
 
     init(
         blockQUIC: Bool = true,
@@ -343,7 +363,11 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         aiNodeFilterPattern: String = "",
         dailyNodeFilterPattern: String = "",
         aiStrategy: AIChannelStrategy = .manual,
-        hostingMode: ConfigHostingMode = .dualChannel
+        hostingMode: ConfigHostingMode = .dualChannel,
+        tunStack: TunStackMode = .mixed,
+        extraFakeIPFilters: [String] = [],
+        extraRouteExcludeCIDRs: [String] = [],
+        advancedMergeYAML: String = ""
     ) {
         self.blockQUIC = blockQUIC
         self.blockDoH = blockDoH
@@ -358,6 +382,10 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         self.dailyNodeFilterPattern = dailyNodeFilterPattern
         self.aiStrategy = aiStrategy
         self.hostingMode = hostingMode
+        self.tunStack = tunStack
+        self.extraFakeIPFilters = extraFakeIPFilters
+        self.extraRouteExcludeCIDRs = extraRouteExcludeCIDRs
+        self.advancedMergeYAML = advancedMergeYAML
     }
 
     init(from decoder: Decoder) throws {
@@ -375,6 +403,10 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
         self.dailyNodeFilterPattern = (try? c.decode(String.self, forKey: .dailyNodeFilterPattern)) ?? ""
         self.aiStrategy = (try? c.decode(AIChannelStrategy.self, forKey: .aiStrategy)) ?? .manual
         self.hostingMode = (try? c.decode(ConfigHostingMode.self, forKey: .hostingMode)) ?? .dualChannel
+        self.tunStack = (try? c.decode(TunStackMode.self, forKey: .tunStack)) ?? .mixed
+        self.extraFakeIPFilters = (try? c.decode([String].self, forKey: .extraFakeIPFilters)) ?? []
+        self.extraRouteExcludeCIDRs = (try? c.decode([String].self, forKey: .extraRouteExcludeCIDRs)) ?? []
+        self.advancedMergeYAML = (try? c.decode(String.self, forKey: .advancedMergeYAML)) ?? ""
     }
 
     /// Fields that can be patched in-place on a running core via `PATCH /configs` without regenerating YAML.
@@ -389,6 +421,10 @@ struct RulePolicySettings: Codable, Equatable, Sendable {
             && dailyNodeFilterPattern == other.dailyNodeFilterPattern
             && aiStrategy == other.aiStrategy
             && hostingMode == other.hostingMode
+            && tunStack == other.tunStack
+            && extraFakeIPFilters == other.extraFakeIPFilters
+            && extraRouteExcludeCIDRs == other.extraRouteExcludeCIDRs
+            && advancedMergeYAML == other.advancedMergeYAML
     }
 }
 

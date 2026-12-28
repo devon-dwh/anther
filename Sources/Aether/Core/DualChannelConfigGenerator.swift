@@ -111,7 +111,49 @@ ai_strategy = (policy["aiStrategy"] || "select").to_s.strip
 ai_strategy = "select" unless ["fallback", "select"].include?(ai_strategy)
 hosting_mode = (policy["hostingMode"] || "dualChannel").to_s.strip
 hosting_mode = "dualChannel" unless ["dualChannel", "preserveGroups"].include?(hosting_mode)
+tun_stack = (policy["tunStack"] || "mixed").to_s.strip.downcase
+tun_stack = "mixed" unless ["mixed", "system", "gvisor"].include?(tun_stack)
+extra_fake_ip_filters = (policy["extraFakeIPFilters"].is_a?(Array) ? policy["extraFakeIPFilters"] : [])
+  .map { |x| x.to_s.delete("\r\n").strip }.reject(&:empty?)
+extra_route_exclude_cidrs = (policy["extraRouteExcludeCIDRs"].is_a?(Array) ? policy["extraRouteExcludeCIDRs"] : [])
+  .map { |x| x.to_s.delete("\r\n").strip }.reject(&:empty?)
+advanced_merge_yaml = (policy["advancedMergeYAML"] || "").to_s.strip
 is_concord = (core_kind == "concord")
+
+def deep_merge_hash(base, override)
+  result = base.dup
+  override.each do |k, v|
+    if result[k].is_a?(Hash) && v.is_a?(Hash)
+      result[k] = deep_merge_hash(result[k], v)
+    else
+      result[k] = v
+    end
+  end
+  result
+end
+
+def apply_advanced_merge!(cfg, merge_yaml)
+  return if merge_yaml.nil? || merge_yaml.empty?
+  parsed = YAML.safe_load(merge_yaml, permitted_classes: [Symbol, Date, Time], aliases: true)
+  return if parsed.nil?
+  raise "高级 YAML Merge 顶层必须是字典对象（key: value）" unless parsed.is_a?(Hash)
+
+  protected_keys = ["external-controller", "external-controller-unix", "secret", "external-ui"]
+  protected_keys.each { |pk| parsed.delete(pk) }
+
+  prepend_rules = parsed.delete("prepend-rules")
+  append_rules = parsed.delete("append-rules")
+
+  merged = deep_merge_hash(cfg, parsed)
+  cfg.replace(merged)
+
+  if prepend_rules.is_a?(Array) || append_rules.is_a?(Array)
+    cur_rules = cfg["rules"].is_a?(Array) ? cfg["rules"] : []
+    pre = prepend_rules.is_a?(Array) ? prepend_rules.map(&:to_s).reject(&:empty?) : []
+    app = append_rules.is_a?(Array) ? append_rules.map(&:to_s).reject(&:empty?) : []
+    cfg["rules"] = (pre + cur_rules + app).uniq
+  end
+end
 
 def match_pattern_list(names, pattern)
   return [] if pattern.empty?
@@ -169,25 +211,26 @@ end
 cfg["profile"] = { "store-selected" => true }
 
 # 3. Root TUN lockdown (macOS; disabled in unprivileged standalone mode)
+base_exclude_cidrs = [
+  "192.168.0.0/16",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "100.64.0.0/10",
+  "169.254.0.0/16",
+  "fc00::/7",
+  "fe80::/10"
+]
 tun_cfg = {
   "enable" => enable_tun,
   "auto-route" => enable_tun,
   "strict-route" => strict_route,
   "auto-detect-interface" => true,
   "dns-hijack" => ["any:53", "tcp://any:53"],
-  "route-exclude-address" => [
-    "192.168.0.0/16",
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "100.64.0.0/10",
-    "169.254.0.0/16",
-    "fc00::/7",
-    "fe80::/10"
-  ],
+  "route-exclude-address" => (base_exclude_cidrs + extra_route_exclude_cidrs).uniq,
   "mtu" => 1400
 }
 unless is_concord
-  tun_cfg["stack"] = "mixed"
+  tun_cfg["stack"] = tun_stack
   tun_cfg["endpoint-independent-nat"] = true
 end
 cfg["tun"] = tun_cfg
@@ -255,7 +298,7 @@ if hosting_mode == "preserveGroups" && !existing_groups.empty?
     "enhanced-mode" => "fake-ip",
     "fake-ip-range" => "198.18.0.1/16",
     "fake-ip-filter-mode" => "blacklist",
-    "fake-ip-filter" => [
+    "fake-ip-filter" => ([
       "*.lan", "*.local", "*.arpa",
       "localhost.ptlogin2.qq.com",
       "*.msftncsi.com", "www.msftconnecttest.com",
@@ -264,7 +307,7 @@ if hosting_mode == "preserveGroups" && !existing_groups.empty?
       "+.weixin.qq.com", "+.wechat.com", "+.work.weixin.qq.com",
       "+.qq.com", "+.qpic.cn", "+.qlogo.cn", "+.gtimg.cn", "+.tenpay.com",
       "+.feishu.cn", "+.dingtalk.com"
-    ],
+    ] + extra_fake_ip_filters).uniq,
     "default-nameserver" => ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
     "proxy-server-nameserver" => ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
     "direct-nameserver" => ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
@@ -295,6 +338,7 @@ if hosting_mode == "preserveGroups" && !existing_groups.empty?
   mapped_custom_rules.each { |r| prefix_rules << r unless r.to_s.strip.empty? }
   existing_rules = cfg["rules"].is_a?(Array) ? cfg["rules"] : ["MATCH,#{primary_group_name}"]
   cfg["rules"] = (prefix_rules + existing_rules).uniq
+  apply_advanced_merge!(cfg, advanced_merge_yaml)
   puts YAML.dump(cfg)
   exit 0
 end
@@ -412,7 +456,7 @@ cfg["dns"] = {
   "enhanced-mode" => "fake-ip",
   "fake-ip-range" => "198.18.0.1/16",
   "fake-ip-filter-mode" => "blacklist",
-  "fake-ip-filter" => [
+  "fake-ip-filter" => ([
     "*.lan", "*.local", "*.arpa",
     "localhost.ptlogin2.qq.com",
     "*.msftncsi.com", "www.msftconnecttest.com",
@@ -421,7 +465,7 @@ cfg["dns"] = {
     "+.weixin.qq.com", "+.wechat.com", "+.work.weixin.qq.com",
     "+.qq.com", "+.qpic.cn", "+.qlogo.cn", "+.gtimg.cn", "+.tenpay.com",
     "+.feishu.cn", "+.dingtalk.com"
-  ],
+  ] + extra_fake_ip_filters).uniq,
   "default-nameserver" => [
     "https://223.5.5.5/dns-query",
     "https://1.12.12.12/dns-query"
@@ -522,6 +566,7 @@ rules << "RULE-SET,china-ip,DIRECT,no-resolve"
 rules << "MATCH,#{daily_group}"
 
 cfg["rules"] = rules.uniq
+apply_advanced_merge!(cfg, advanced_merge_yaml)
 puts YAML.dump(cfg)
 """#
 
@@ -564,6 +609,28 @@ raise "未在配置中找到 proxies 或 proxy-providers 节点定义" if proxie
             let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             throw NSError(domain: "Aether", code: 422, userInfo: [
                 NSLocalizedDescriptionKey: "无效的代理 YAML 文件：\(err.isEmpty ? "格式解析失败" : err)"
+            ])
+        }
+    }
+
+    /// Validates an advanced Merge YAML snippet safely using `YAML.safe_load`.
+    static func validateMergeYAML(_ yaml: String) async throws {
+        let trimmed = yaml.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let rubyScript = #"""
+# encoding: utf-8
+require 'yaml'
+require 'date'
+require 'time'
+parsed = YAML.safe_load(ARGV[0], permitted_classes: [Symbol, Date, Time], aliases: true)
+exit 0 if parsed.nil?
+raise "顶层必须是键值对字典（key: value）" unless parsed.is_a?(Hash)
+"""#
+        let res = try await ProcessRunner.run(executable: "/usr/bin/ruby", arguments: ["-EUTF-8:UTF-8", "-e", rubyScript, trimmed])
+        guard res.status == 0 else {
+            let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(domain: "Aether", code: 422, userInfo: [
+                NSLocalizedDescriptionKey: "YAML 语法无效：\(err.isEmpty ? "解析失败" : err)"
             ])
         }
     }

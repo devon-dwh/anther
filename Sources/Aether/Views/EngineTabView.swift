@@ -115,13 +115,8 @@ struct EngineTabView: View {
         AetherCard(padding: 16, cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("双内核引擎与在线更新")
-                            .font(.system(size: 14.5, weight: .semibold))
-                        Text("Mihomo 默认稳态主力，Concord 为 Rust 极简引擎（支持 smart 分组与更低内存）")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("双内核引擎")
+                        .font(.system(size: 14.5, weight: .semibold))
                     Spacer()
                     Button {
                         Task {
