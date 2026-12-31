@@ -79,6 +79,16 @@ extension ProxyStore {
         await updateSubscription(profile, silent: true)
     }
 
+    func selectSubscription(_ profile: SubscriptionProfile) async {
+        guard selectedSubscriptionID != profile.id else { return }
+        selectedSubscriptionID = profile.id
+        if isConnected && !isDaemonBusy {
+            await applyDualChannelHotReload()
+        } else {
+            showToast("已切换到订阅「\(profile.name)」")
+        }
+    }
+
     func deleteSubscription(_ profile: SubscriptionProfile) {
         if profile.localPath.hasPrefix(standaloneManager.profilesDir.path) {
             try? FileManager.default.removeItem(atPath: profile.localPath)

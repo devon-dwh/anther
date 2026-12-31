@@ -2,6 +2,15 @@ import Foundation
 
 /// Parses DNS resolution records from Mihomo / Concord log streams and `/dns/query` responses.
 enum DNSLogParser {
+    private static let dnsArrowRegex = try? NSRegularExpression(
+        pattern: #"\[DNS\]\s+(?:resolve\s+)?([A-Za-z0-9._-]+)\s+(?:-->|->)\s+\[?([^\]]+)\]?"#,
+        options: [.caseInsensitive]
+    )
+    private static let genericDomainRegex = try? NSRegularExpression(
+        pattern: #"([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)"#,
+        options: [.caseInsensitive]
+    )
+
     /// Attempts to parse a Mihomo or Concord log line into a structured `DNSQueryRecord`.
     /// Examples:
     /// - `[DNS] claude.ai --> [198.18.0.42] A`
@@ -15,7 +24,7 @@ enum DNSLogParser {
         }
 
         // Pattern 1: `[DNS] domain --> [ip, ...] TYPE` or `[DNS] domain -> ip`
-        if let regex = try? NSRegularExpression(pattern: #"\[DNS\]\s+(?:resolve\s+)?([A-Za-z0-9._-]+)\s+(?:-->|->)\s+\[?([^\]]+)\]?"#, options: [.caseInsensitive]),
+        if let regex = dnsArrowRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let dRange = Range(match.range(at: 1), in: text),
            let aRange = Range(match.range(at: 2), in: text) {
@@ -36,7 +45,7 @@ enum DNSLogParser {
         }
 
         // Pattern 2: generic domain extraction inside a DNS log line
-        if let regex = try? NSRegularExpression(pattern: #"([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)"#, options: [.caseInsensitive]),
+        if let regex = genericDomainRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
            let dRange = Range(match.range(at: 1), in: text) {
             let domain = String(text[dRange])

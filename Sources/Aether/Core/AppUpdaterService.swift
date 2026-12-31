@@ -82,7 +82,7 @@ final class AppUpdaterService {
     @ObservationIgnored private var stagedUpdate: StagedUpdateInfo?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.2.12"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.3.5"
     }
 
     var expectedBundleID: String {
@@ -586,23 +586,16 @@ final class AppUpdaterService {
         req.setValue("Aether-Updater", forHTTPHeaderField: "User-Agent")
 
         do {
+            let apiRedirectGuard = GitHubAPIRedirectDelegate()
             let data: Data
             let response: URLResponse
             do {
-                (data, response) = try await URLSession.shared.data(for: req)
+                let directSession = URLSession(configuration: makeEphemeralConfiguration(timeout: 12, proxyPort: nil), delegate: apiRedirectGuard, delegateQueue: nil)
+                defer { directSession.finishTasksAndInvalidate() }
+                (data, response) = try await directSession.data(for: req)
             } catch {
                 if let port = proxyPortFallback {
-                    let cfg = URLSessionConfiguration.ephemeral
-                    cfg.timeoutIntervalForRequest = 12
-                    cfg.connectionProxyDictionary = [
-                        kCFNetworkProxiesHTTPEnable as String: true,
-                        kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
-                        kCFNetworkProxiesHTTPPort as String: port,
-                        kCFNetworkProxiesHTTPSEnable as String: true,
-                        kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
-                        kCFNetworkProxiesHTTPSPort as String: port
-                    ]
-                    let proxySession = URLSession(configuration: cfg)
+                    let proxySession = URLSession(configuration: makeEphemeralConfiguration(timeout: 12, proxyPort: port), delegate: apiRedirectGuard, delegateQueue: nil)
                     defer { proxySession.finishTasksAndInvalidate() }
                     (data, response) = try await proxySession.data(for: req)
                 } else {
@@ -658,6 +651,8 @@ final class AppUpdaterService {
 
     nonisolated private static func makeEphemeralConfiguration(timeout: TimeInterval, proxyPort: Int?) -> URLSessionConfiguration {
         let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = timeout
         if let port = proxyPort {
             cfg.connectionProxyDictionary = [
@@ -797,6 +792,25 @@ final class AppUpdaterService {
             }
         }
         return false
+    }
+}
+
+private final class GitHubAPIRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if let url = request.url,
+           url.scheme?.lowercased() == "https",
+           url.host?.lowercased() == "api.github.com" {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+            task.cancel()
+        }
     }
 }
 

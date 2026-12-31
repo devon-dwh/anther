@@ -552,6 +552,10 @@ final class AetherCoreTests: XCTestCase {
 
         let invalid = URL(string: "https://sub.example.com/profile")!
         XCTAssertNil(DNSLogParser.parseSubscriptionURLScheme(invalid))
+
+        XCTAssertTrue(StandaloneEngineManager.isHTTPSURL(URL(string: "https://sub.example.com/a")!))
+        XCTAssertFalse(StandaloneEngineManager.isHTTPSURL(URL(string: "http://sub.example.com/a")!))
+        XCTAssertFalse(StandaloneEngineManager.isHTTPSURL(URL(string: "file:///etc/passwd")!))
     }
 
     func testFullBackupBundleRoundTrip() throws {

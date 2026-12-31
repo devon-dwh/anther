@@ -816,7 +816,7 @@ struct EngineTabView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             Button {
-                                store.selectedSubscriptionID = profile.id
+                                Task { await store.selectSubscription(profile) }
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: isSel ? "largecircle.fill.circle" : "circle")

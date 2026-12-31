@@ -154,6 +154,48 @@ final class StandaloneEngineManager: @unchecked Sendable {
         return process?.isRunning == true
     }
 
+    private final class HTTPSOnlyRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            if let url = request.url, StandaloneEngineManager.isHTTPSURL(url) {
+                completionHandler(request)
+            } else {
+                completionHandler(nil)
+                task.cancel()
+            }
+        }
+    }
+
+    static func isHTTPSURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && !(url.host?.isEmpty ?? true)
+    }
+
+    private static func makeEphemeralSubscriptionSession(proxyPort: Int?, delegate: URLSessionTaskDelegate) -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 35
+        if let port = proxyPort {
+            cfg.connectionProxyDictionary = [
+                kCFNetworkProxiesHTTPEnable as String: true,
+                kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPPort as String: port,
+                kCFNetworkProxiesHTTPSEnable as String: true,
+                kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
+                kCFNetworkProxiesHTTPSPort as String: port
+            ]
+        }
+        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+    }
+
     func downloadSubscription(
         name: String,
         urlString: String,
@@ -162,30 +204,22 @@ final class StandaloneEngineManager: @unchecked Sendable {
     ) async throws -> SubscriptionProfile {
         let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmedURL),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "https" else {
+              Self.isHTTPSURL(url) else {
             throw NSError(domain: "Aether", code: 1, userInfo: [NSLocalizedDescriptionKey: "为防止订阅被中间人劫持，仅支持 https:// 加密订阅链接"])
         }
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("clash.meta/v1.19", forHTTPHeaderField: "User-Agent")
 
+        let redirectDelegate = HTTPSOnlyRedirectDelegate()
         let data: Data
         let resp: URLResponse
         do {
-            (data, resp) = try await URLSession.shared.data(for: req)
+            let directSession = Self.makeEphemeralSubscriptionSession(proxyPort: nil, delegate: redirectDelegate)
+            defer { directSession.finishTasksAndInvalidate() }
+            (data, resp) = try await directSession.data(for: req)
         } catch {
             if let port = proxyPortFallback {
-                let cfg = URLSessionConfiguration.ephemeral
-                cfg.timeoutIntervalForRequest = 20
-                cfg.connectionProxyDictionary = [
-                    kCFNetworkProxiesHTTPEnable as String: true,
-                    kCFNetworkProxiesHTTPProxy as String: "127.0.0.1",
-                    kCFNetworkProxiesHTTPPort as String: port,
-                    kCFNetworkProxiesHTTPSEnable as String: true,
-                    kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
-                    kCFNetworkProxiesHTTPSPort as String: port
-                ]
-                let proxySession = URLSession(configuration: cfg)
+                let proxySession = Self.makeEphemeralSubscriptionSession(proxyPort: port, delegate: redirectDelegate)
                 defer { proxySession.finishTasksAndInvalidate() }
                 (data, resp) = try await proxySession.data(for: req)
             } else {
@@ -198,6 +232,9 @@ final class StandaloneEngineManager: @unchecked Sendable {
         var expire: Int64 = 0
 
         if let http = resp as? HTTPURLResponse {
+            if let finalURL = http.url, !Self.isHTTPSURL(finalURL) {
+                throw NSError(domain: "Aether", code: 403, userInfo: [NSLocalizedDescriptionKey: "订阅重定向到非 HTTPS 地址，已拒绝下载"])
+            }
             guard (200..<300).contains(http.statusCode) else {
                 throw NSError(domain: "Aether", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "下载订阅失败 (HTTP \(http.statusCode))"])
             }
@@ -218,7 +255,25 @@ final class StandaloneEngineManager: @unchecked Sendable {
         }
         let id = existingID ?? UUID()
         let fileURL = profilesDir.appendingPathComponent("\(id.uuidString).yaml")
-        try data.write(to: fileURL, options: .atomic)
+        let tmpURL = profilesDir.appendingPathComponent(".\(id.uuidString).\(UUID().uuidString).tmp.yaml")
+        try data.write(to: tmpURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmpURL.path)
+
+        // Validate YAML structure BEFORE replacing any existing working subscription profile
+        do {
+            try await DualChannelConfigGenerator.validateSubscriptionYAML(at: tmpURL.path)
+        } catch {
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw NSError(domain: "Aether", code: 422, userInfo: [
+                NSLocalizedDescriptionKey: "订阅返回内容校验失败，已保留原有本地配置（\(error.localizedDescription)）"
+            ])
+        }
+
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmpURL)
+        } else {
+            try FileManager.default.moveItem(at: tmpURL, to: fileURL)
+        }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return SubscriptionProfile(
